@@ -8,6 +8,7 @@ const API = (
 ).replace(/\/$/, '')
 const ENABLE_WS = import.meta.env.VITE_ENABLE_WS === 'true'
 const ENV_ADMIN_KEY = import.meta.env.VITE_ADMIN_KEY || ''
+const TRIP_STORAGE_KEY = 'ulc_active_trip'
 
 const busIcon = new L.Icon({
   iconUrl: 'https://cdn.jsdelivr.net/gh/pointhi/leaflet-color-markers@master/img/marker-icon-red.png',
@@ -33,23 +34,45 @@ function readErrorMessage(res, text) {
   }
 }
 
+function loadSavedTrip(isParticipantRoute) {
+  if (isParticipantRoute) return null
+  try {
+    const raw = sessionStorage.getItem(TRIP_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
 export default function App() {
-  const [mode, setMode] = useState(location.pathname.startsWith('/track/') ? 'participant' : 'admin')
+  const token = location.pathname.startsWith('/track/') ? location.pathname.split('/')[2] : null
+  const [mode, setMode] = useState(token ? 'participant' : 'admin')
   const [adminKey, setAdminKey] = useState(
     () => ENV_ADMIN_KEY || sessionStorage.getItem('ulc_admin_key') || ''
   )
-  const [trip, setTrip] = useState(null)
+  const [trip, setTrip] = useState(() => loadSavedTrip(Boolean(token)))
   const [position, setPosition] = useState(null)
   const [lastUpdated, setLastUpdated] = useState(null)
-  const [status, setStatus] = useState('Not started')
+  const [gpsStatus, setGpsStatus] = useState('')
+  const [status, setStatus] = useState(() => loadSavedTrip(Boolean(token))?.status || 'Not started')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const watchRef = useRef(null)
   const clientRef = useRef(null)
 
-  const token = location.pathname.startsWith('/track/') ? location.pathname.split('/')[2] : null
   const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey }
+
+  function saveTripState(nextTrip) {
+    setTrip(nextTrip)
+    if (nextTrip) {
+      sessionStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify(nextTrip))
+      setStatus(nextTrip.status)
+    } else {
+      sessionStorage.removeItem(TRIP_STORAGE_KEY)
+      setStatus('Not started')
+    }
+  }
 
   function updateAdminKey(value) {
     setAdminKey(value)
@@ -58,6 +81,79 @@ export default function App() {
     } else {
       sessionStorage.removeItem('ulc_admin_key')
     }
+  }
+
+  async function uploadPosition(tripId, coords) {
+    const loc = {
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      speedKph: coords.speed == null ? null : coords.speed * 3.6,
+    }
+    setPosition([loc.latitude, loc.longitude])
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${tripId}/location`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(loc),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const saved = await r.json()
+      const ts = saved?.recordedAt || new Date().toISOString()
+      setLastUpdated(ts)
+      setGpsStatus(`Live GPS sent at ${new Date(ts).toLocaleTimeString()}`)
+      setError('')
+    } catch (e) {
+      setError('GPS captured but upload failed: ' + e.message)
+      setGpsStatus('Upload failed')
+    }
+  }
+
+  function requestSingleFix(tripId, highAccuracy = true) {
+    if (!navigator.geolocation) {
+      setError('Geolocation is not supported by this browser.')
+      return
+    }
+    setGpsStatus(highAccuracy ? 'Requesting high-accuracy GPS…' : 'Trying standard location…')
+    navigator.geolocation.getCurrentPosition(
+      (p) => uploadPosition(tripId, p.coords),
+      (e) => {
+        if (highAccuracy && e.code !== 1) {
+          requestSingleFix(tripId, false)
+          return
+        }
+        setError('GPS error: ' + e.message)
+        setGpsStatus('GPS unavailable')
+      },
+      {
+        enableHighAccuracy: highAccuracy,
+        maximumAge: highAccuracy ? 10000 : 60000,
+        timeout: highAccuracy ? 8000 : 15000,
+      }
+    )
+  }
+
+  function startGps(tripId, highAccuracy = true) {
+    if (!navigator.geolocation) {
+      setError('Geolocation is not supported by this browser.')
+      return
+    }
+    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
+    requestSingleFix(tripId, highAccuracy)
+    watchRef.current = navigator.geolocation.watchPosition(
+      (p) => uploadPosition(tripId, p.coords),
+      (e) => {
+        if (highAccuracy && e.code !== 1) {
+          startGps(tripId, false)
+          return
+        }
+        setError('GPS error: ' + e.message)
+      },
+      {
+        enableHighAccuracy: highAccuracy,
+        maximumAge: highAccuracy ? 3000 : 15000,
+        timeout: 15000,
+      }
+    )
   }
 
   async function createTrip() {
@@ -75,8 +171,7 @@ export default function App() {
       })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const t = await r.json()
-      setTrip(t)
-      setStatus(t.status)
+      saveTripState(t)
     } catch (e) {
       setError('Could not create trip. Check backend, database and admin key. ' + e.message)
     } finally {
@@ -91,43 +186,11 @@ export default function App() {
       const r = await fetch(`${API}/api/admin/trips/${trip.id}/start`, { method: 'POST', headers })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const t = await r.json()
-      setTrip(t)
-      setStatus('LIVE')
-      startGps()
+      saveTripState(t)
+      startGps(t.id)
     } catch (e) {
       setError(e.message)
     }
-  }
-
-  function startGps() {
-    if (!navigator.geolocation) {
-      setError('Geolocation is not supported by this browser.')
-      return
-    }
-    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
-    watchRef.current = navigator.geolocation.watchPosition(
-      async (p) => {
-        const loc = {
-          latitude: p.coords.latitude,
-          longitude: p.coords.longitude,
-          speedKph: p.coords.speed == null ? null : p.coords.speed * 3.6,
-        }
-        setPosition([loc.latitude, loc.longitude])
-        setLastUpdated(new Date().toISOString())
-        try {
-          const r = await fetch(`${API}/api/admin/trips/${trip.id}/location`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(loc),
-          })
-          if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
-        } catch (e) {
-          setError('GPS captured but upload failed: ' + e.message)
-        }
-      },
-      (e) => setError('GPS error: ' + e.message),
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
-    )
   }
 
   async function stopTrip() {
@@ -137,9 +200,19 @@ export default function App() {
     const r = await fetch(`${API}/api/admin/trips/${trip.id}/stop`, { method: 'POST', headers })
     if (r.ok) {
       const t = await r.json()
-      setTrip(t)
-      setStatus(t.status)
+      saveTripState(t)
+      setGpsStatus('Tracking stopped')
     }
+  }
+
+  function resetTrip() {
+    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
+    watchRef.current = null
+    saveTripState(null)
+    setPosition(null)
+    setLastUpdated(null)
+    setGpsStatus('')
+    setError('')
   }
 
   useEffect(() => {
@@ -153,8 +226,10 @@ export default function App() {
       inFlight = true
       try {
         const [tripRes, locRes] = await Promise.all([
-          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}`),
-          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}/location`),
+          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}`, { cache: 'no-store' }),
+          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}/location`, {
+            cache: 'no-store',
+          }),
         ])
         if (!tripRes.ok) throw new Error('Invalid tracking link')
         const [tripData, locData] = await Promise.all([
@@ -259,7 +334,9 @@ export default function App() {
               ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
                   lastUpdated ? ` · Updated ${new Date(lastUpdated).toLocaleTimeString()}` : ''
                 }`
-              : 'Waiting for the bus GPS location…'}
+              : status === 'LIVE'
+                ? 'Trip is LIVE — waiting for the admin device to send its first GPS coordinate…'
+                : 'Waiting for the bus GPS location…'}
           </p>
           <p className="muted">
             Keep this page open for live updates. Location may be delayed by network or phone settings.
@@ -298,8 +375,16 @@ export default function App() {
                 <button disabled={status === 'LIVE'} onClick={startTrip}>
                   Start GPS tracking
                 </button>
+                {status === 'LIVE' && (
+                  <button className="secondary" onClick={() => startGps(trip.id)}>
+                    Send GPS now
+                  </button>
+                )}
                 <button className="secondary" disabled={status !== 'LIVE'} onClick={stopTrip}>
                   Stop tracking
+                </button>
+                <button className="secondary" onClick={resetTrip}>
+                  New trip
                 </button>
               </div>
               {shareUrl && (
@@ -315,8 +400,10 @@ export default function App() {
               <Map position={position} center={center} />
               <p className="muted">
                 {position
-                  ? `Your GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}`
-                  : 'GPS location will appear after tracking starts.'}
+                  ? `Your GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
+                      gpsStatus ? ` · ${gpsStatus}` : ''
+                    }`
+                  : gpsStatus || 'GPS location will appear after tracking starts.'}
               </p>
             </>
           )}

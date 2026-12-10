@@ -39,6 +39,7 @@ function setCorsHeaders(req, res) {
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Key');
+  res.setHeader('Cache-Control', 'no-store');
 }
 
 async function readJsonBody(req) {
