@@ -74,6 +74,8 @@ function toTripView(row, includeToken = true) {
     view.publicToken = row.public_token;
   }
   view.createdAt = row.created_at;
+  if (row.started_at) view.startedAt = row.started_at;
+  if (row.stopped_at) view.stoppedAt = row.stopped_at;
   return view;
 }
 
@@ -222,6 +224,38 @@ export function createHandler(deps = {}) {
           throw new HttpError(404, 'Trip not found');
         }
         return res.status(200).json(toTripView(result.rows[0], false));
+      }
+
+      match = route.match(/^public\/trips\/([^/]+)\/live$/);
+      if (req.method === 'GET' && match) {
+        const token = decodeURIComponent(match[1]);
+        const tripRes = await pool.query(
+          'SELECT * FROM picnic_trips WHERE public_token = $1',
+          [token]
+        );
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const trip = tripRes.rows[0];
+        const trailRes = await pool.query(
+          `SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
+           FROM (
+             SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
+             FROM trip_locations
+             WHERE trip_id = $1
+             ORDER BY recorded_at DESC, id DESC
+             LIMIT 200
+           ) recent
+           ORDER BY recorded_at ASC, id ASC`,
+          [trip.id]
+        );
+        const trail = trailRes.rows.map(toLocationView);
+        const location = trail.length ? trail[trail.length - 1] : null;
+        return res.status(200).json({
+          trip: toTripView(trip, false),
+          location,
+          trail,
+        });
       }
 
       match = route.match(/^public\/trips\/([^/]+)\/location$/);

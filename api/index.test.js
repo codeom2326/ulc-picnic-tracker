@@ -69,6 +69,10 @@ function makeFakePool() {
         const trip = trips.find((t) => t.public_token === params[0]);
         return { rows: trip ? [{ id: trip.id }] : [], rowCount: trip ? 1 : 0 };
       }
+      if (normalized.startsWith('SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at FROM (')) {
+        const tripLocs = locations.filter((l) => l.trip_id === params[0]).slice(-200);
+        return { rows: tripLocs, rowCount: tripLocs.length };
+      }
       if (normalized.startsWith('SELECT * FROM trip_locations WHERE trip_id = $1')) {
         const tripLocs = locations.filter((l) => l.trip_id === params[0]);
         const latest = tripLocs[tripLocs.length - 1];
@@ -189,6 +193,25 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(pubLoc.status, 200);
   assert.equal(pubLoc.data.longitude, 85.8245);
+
+  // 9b. Second location + combined /live feed returns trail + latest location
+  const okLoc2 = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 20.301, longitude: 85.831, speedKph: 50 },
+  });
+  assert.equal(okLoc2.status, 200);
+
+  const live = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live`,
+  });
+  assert.equal(live.status, 200);
+  assert.equal(live.data.trip.publicToken, undefined);
+  assert.equal(live.data.location.latitude, 20.301);
+  assert.equal(live.data.trail.length, 2);
+  assert.equal(live.data.trail[0].latitude, 20.2961);
+  assert.equal(live.data.trail[1].latitude, 20.301);
 
   // 10. Stop trip
   const stopped = await invoke(handler, {

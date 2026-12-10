@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet'
 import L from 'leaflet'
 import { Client } from '@stomp/stompjs'
 
@@ -44,6 +44,16 @@ function loadSavedTrip(isParticipantRoute) {
   }
 }
 
+function formatAgo(isoTime, nowMs) {
+  if (!isoTime) return ''
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(isoTime).getTime()) / 1000))
+  if (diffSec < 3) return 'Just now'
+  if (diffSec < 60) return `${diffSec}s ago`
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) return `${mins}m ago`
+  return `${Math.floor(mins / 60)}h ago`
+}
+
 export default function App() {
   const token = location.pathname.startsWith('/track/') ? location.pathname.split('/')[2] : null
   const [mode, setMode] = useState(token ? 'participant' : 'admin')
@@ -52,16 +62,31 @@ export default function App() {
   )
   const [trip, setTrip] = useState(() => loadSavedTrip(Boolean(token)))
   const [position, setPosition] = useState(null)
+  const [trail, setTrail] = useState([])
+  const [speedKph, setSpeedKph] = useState(null)
   const [lastUpdated, setLastUpdated] = useState(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [followBus, setFollowBus] = useState(true)
+  const [isSharing, setIsSharing] = useState(false)
   const [gpsStatus, setGpsStatus] = useState('')
   const [status, setStatus] = useState(() => loadSavedTrip(Boolean(token))?.status || 'Not started')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+
   const watchRef = useRef(null)
+  const heartbeatRef = useRef(null)
+  const wakeLockRef = useRef(null)
+  const lastSentAtRef = useRef(0)
   const clientRef = useRef(null)
+  const refreshParticipantRef = useRef(null)
 
   const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey }
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
 
   function saveTripState(nextTrip) {
     setTrip(nextTrip)
@@ -83,13 +108,49 @@ export default function App() {
     }
   }
 
+  async function acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLockRef.current) {
+        wakeLockRef.current = await navigator.wakeLock.request('screen')
+        wakeLockRef.current.addEventListener('release', () => {
+          wakeLockRef.current = null
+        })
+      }
+    } catch {
+      // Ignore wake lock rejection on unsupported browsers or low-power mode
+    }
+  }
+
+  function stopWatchers() {
+    if (watchRef.current !== null) {
+      navigator.geolocation.clearWatch(watchRef.current)
+      watchRef.current = null
+    }
+    if (heartbeatRef.current !== null) {
+      clearInterval(heartbeatRef.current)
+      heartbeatRef.current = null
+    }
+    if (wakeLockRef.current) {
+      wakeLockRef.current.release().catch(() => {})
+      wakeLockRef.current = null
+    }
+    setIsSharing(false)
+  }
+
   async function uploadPosition(tripId, coords) {
     const loc = {
       latitude: coords.latitude,
       longitude: coords.longitude,
       speedKph: coords.speed == null ? null : coords.speed * 3.6,
     }
-    setPosition([loc.latitude, loc.longitude])
+    const nextPoint = [loc.latitude, loc.longitude]
+    setPosition(nextPoint)
+    setSpeedKph(loc.speedKph)
+    setTrail((prev) => {
+      const last = prev[prev.length - 1]
+      if (last && last[0] === nextPoint[0] && last[1] === nextPoint[1]) return prev
+      return [...prev.slice(-199), nextPoint]
+    })
     try {
       const r = await fetch(`${API}/api/admin/trips/${tripId}/location`, {
         method: 'POST',
@@ -99,6 +160,7 @@ export default function App() {
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const saved = await r.json()
       const ts = saved?.recordedAt || new Date().toISOString()
+      lastSentAtRef.current = Date.now()
       setLastUpdated(ts)
       setGpsStatus(`Live GPS sent at ${new Date(ts).toLocaleTimeString()}`)
       setError('')
@@ -126,7 +188,7 @@ export default function App() {
       },
       {
         enableHighAccuracy: highAccuracy,
-        maximumAge: highAccuracy ? 10000 : 60000,
+        maximumAge: highAccuracy ? 5000 : 30000,
         timeout: highAccuracy ? 8000 : 15000,
       }
     )
@@ -138,7 +200,12 @@ export default function App() {
       return
     }
     if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
+    if (heartbeatRef.current !== null) clearInterval(heartbeatRef.current)
+
+    setIsSharing(true)
+    acquireWakeLock()
     requestSingleFix(tripId, highAccuracy)
+
     watchRef.current = navigator.geolocation.watchPosition(
       (p) => uploadPosition(tripId, p.coords),
       (e) => {
@@ -150,10 +217,17 @@ export default function App() {
       },
       {
         enableHighAccuracy: highAccuracy,
-        maximumAge: highAccuracy ? 3000 : 15000,
+        maximumAge: highAccuracy ? 2000 : 10000,
         timeout: 15000,
       }
     )
+
+    // Keep sending heartbeats every 5s even if the bus stops at traffic or watchPosition throttles
+    heartbeatRef.current = setInterval(() => {
+      if (Date.now() - lastSentAtRef.current >= 5000) {
+        requestSingleFix(tripId, highAccuracy)
+      }
+    }, 5000)
   }
 
   async function createTrip() {
@@ -172,6 +246,8 @@ export default function App() {
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const t = await r.json()
       saveTripState(t)
+      setTrail([])
+      setPosition(null)
     } catch (e) {
       setError('Could not create trip. Check backend, database and admin key. ' + e.message)
     } finally {
@@ -194,8 +270,7 @@ export default function App() {
   }
 
   async function stopTrip() {
-    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
-    watchRef.current = null
+    stopWatchers()
     if (!trip) return
     const r = await fetch(`${API}/api/admin/trips/${trip.id}/stop`, { method: 'POST', headers })
     if (r.ok) {
@@ -206,10 +281,11 @@ export default function App() {
   }
 
   function resetTrip() {
-    if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
-    watchRef.current = null
+    stopWatchers()
     saveTripState(null)
     setPosition(null)
+    setTrail([])
+    setSpeedKph(null)
     setLastUpdated(null)
     setGpsStatus('')
     setError('')
@@ -220,36 +296,83 @@ export default function App() {
     let active = true
     let inFlight = false
     let pollTimer = null
+    let currentIntervalMs = 2000
+
+    function applyLocation(locData, trailData) {
+      if (Array.isArray(trailData) && trailData.length) {
+        setTrail(trailData.map((pt) => [pt.latitude, pt.longitude]))
+      } else if (locData) {
+        const pt = [locData.latitude, locData.longitude]
+        setTrail((prev) => {
+          const last = prev[prev.length - 1]
+          if (last && last[0] === pt[0] && last[1] === pt[1]) return prev
+          return [...prev.slice(-199), pt]
+        })
+      }
+      if (locData) {
+        setPosition([locData.latitude, locData.longitude])
+        setSpeedKph(locData.speedKph ?? null)
+        if (locData.recordedAt) setLastUpdated(locData.recordedAt)
+      }
+    }
 
     async function fetchLatest() {
-      if (inFlight) return
+      if (inFlight || document.visibilityState === 'hidden') return null
       inFlight = true
       try {
-        const [tripRes, locRes] = await Promise.all([
-          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}`, { cache: 'no-store' }),
-          fetch(`${API}/api/public/trips/${encodeURIComponent(token)}/location`, {
-            cache: 'no-store',
-          }),
-        ])
-        if (!tripRes.ok) throw new Error('Invalid tracking link')
-        const [tripData, locData] = await Promise.all([
-          tripRes.json(),
-          locRes.ok ? parseJsonSafe(locRes) : null,
-        ])
-        if (!active) return
+        const encoded = encodeURIComponent(token)
+        const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live`, {
+          cache: 'no-store',
+        })
+
+        let tripData
+        let locData
+        let trailData = null
+
+        if (liveRes.ok) {
+          const data = await liveRes.json()
+          tripData = data.trip
+          locData = data.location
+          trailData = data.trail
+        } else if (liveRes.status === 404) {
+          // Fallback for Spring Boot backend that doesn't implement /live
+          const [tripRes, locRes] = await Promise.all([
+            fetch(`${API}/api/public/trips/${encoded}`, { cache: 'no-store' }),
+            fetch(`${API}/api/public/trips/${encoded}/location`, { cache: 'no-store' }),
+          ])
+          if (!tripRes.ok) throw new Error('Invalid tracking link')
+          tripData = await tripRes.json()
+          locData = locRes.ok ? await parseJsonSafe(locRes) : null
+        } else {
+          throw new Error(readErrorMessage(liveRes, await liveRes.text()))
+        }
+
+        if (!active) return null
         setTrip(tripData)
         setStatus(tripData.status)
-        if (locData) {
-          setPosition([locData.latitude, locData.longitude])
-          if (locData.recordedAt) setLastUpdated(locData.recordedAt)
-        }
+        applyLocation(locData, trailData)
         setError('')
+
+        const desiredMs = tripData.status === 'LIVE' ? 2000 : 8000
+        if (desiredMs !== currentIntervalMs) {
+          currentIntervalMs = desiredMs
+          if (pollTimer) clearInterval(pollTimer)
+          pollTimer = setInterval(fetchLatest, currentIntervalMs)
+        }
         return tripData
       } catch (e) {
         if (active) setError(e.message)
         return null
       } finally {
         inFlight = false
+      }
+    }
+
+    refreshParticipantRef.current = fetchLatest
+
+    function handleVisibility() {
+      if (document.visibilityState === 'visible') {
+        fetchLatest()
       }
     }
 
@@ -265,8 +388,7 @@ export default function App() {
           onConnect: () => {
             c.subscribe(`/topic/trips/${tripData.id}/location`, (msg) => {
               const d = JSON.parse(msg.body)
-              setPosition([d.latitude, d.longitude])
-              if (d.recordedAt) setLastUpdated(d.recordedAt)
+              applyLocation(d, null)
             })
           },
         })
@@ -274,12 +396,16 @@ export default function App() {
         clientRef.current = c
       }
 
-      pollTimer = setInterval(fetchLatest, 3000)
+      currentIntervalMs = tripData.status === 'LIVE' ? 2000 : 8000
+      pollTimer = setInterval(fetchLatest, currentIntervalMs)
+      document.addEventListener('visibilitychange', handleVisibility)
     }
 
     init()
     return () => {
       active = false
+      refreshParticipantRef.current = null
+      document.removeEventListener('visibilitychange', handleVisibility)
       if (pollTimer) clearInterval(pollTimer)
       clientRef.current?.deactivate()
     }
@@ -287,7 +413,7 @@ export default function App() {
 
   useEffect(
     () => () => {
-      if (watchRef.current !== null) navigator.geolocation.clearWatch(watchRef.current)
+      stopWatchers()
       clientRef.current?.deactivate()
     },
     []
@@ -295,6 +421,10 @@ export default function App() {
 
   const shareUrl = trip ? `${location.origin}/track/${trip.publicToken}` : ''
   const center = position || [20.2961, 85.8245]
+  const stale =
+    status === 'LIVE' &&
+    lastUpdated &&
+    nowMs - new Date(lastUpdated).getTime() > 30000
 
   function copyShareUrl() {
     if (!shareUrl) return
@@ -327,12 +457,41 @@ export default function App() {
         <section className="panel">
           <h1>{trip?.title || 'Picnic Bus Tracking'}</h1>
           <p>{trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}</p>
-          <Status status={status} />
-          <Map position={position} center={center} />
+          <div className="telemetry">
+            <Status status={status} />
+            {status === 'LIVE' && (
+              <span className="pill">
+                {stale ? 'Signal delayed' : 'Auto-updating every 2s'}
+              </span>
+            )}
+            {lastUpdated && (
+              <span className="pill">Updated {formatAgo(lastUpdated, nowMs)}</span>
+            )}
+            {speedKph != null && Number.isFinite(speedKph) && (
+              <span className="pill">{Math.round(speedKph)} km/h</span>
+            )}
+          </div>
+          <div className="map-controls">
+            <button
+              type="button"
+              className={followBus ? 'active' : 'secondary'}
+              onClick={() => setFollowBus((v) => !v)}
+            >
+              {followBus ? 'Following bus' : 'Follow bus'}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => refreshParticipantRef.current?.()}
+            >
+              Refresh now
+            </button>
+          </div>
+          <Map position={position} center={center} trail={trail} follow={followBus} />
           <p className="muted">
             {position
               ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
-                  lastUpdated ? ` · Updated ${new Date(lastUpdated).toLocaleTimeString()}` : ''
+                  lastUpdated ? ` · ${new Date(lastUpdated).toLocaleTimeString()}` : ''
                 }`
               : status === 'LIVE'
                 ? 'Trip is LIVE — waiting for the admin device to send its first GPS coordinate…'
@@ -369,7 +528,13 @@ export default function App() {
                 <span>
                   {trip.origin} → {trip.destination}
                 </span>
-                <Status status={status} />
+                <div className="telemetry">
+                  <Status status={status} />
+                  {isSharing && <span className="pill">Heartbeat every 5s</span>}
+                  {lastUpdated && (
+                    <span className="pill">Sent {formatAgo(lastUpdated, nowMs)}</span>
+                  )}
+                </div>
               </div>
               <div className="actions">
                 <button disabled={status === 'LIVE'} onClick={startTrip}>
@@ -377,7 +542,7 @@ export default function App() {
                 </button>
                 {status === 'LIVE' && (
                   <button className="secondary" onClick={() => startGps(trip.id)}>
-                    Send GPS now
+                    {isSharing ? 'Send GPS now' : 'Resume GPS'}
                   </button>
                 )}
                 <button className="secondary" disabled={status !== 'LIVE'} onClick={stopTrip}>
@@ -397,7 +562,7 @@ export default function App() {
                   <small>Send this link to picnic participants.</small>
                 </div>
               )}
-              <Map position={position} center={center} />
+              <Map position={position} center={center} trail={trail} follow={true} />
               <p className="muted">
                 {position
                   ? `Your GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
@@ -427,23 +592,27 @@ function Status({ status }) {
   )
 }
 
-function RecenterMap({ center, hasPosition }) {
+function RecenterMap({ center, hasPosition, follow }) {
   const map = useMap()
   useEffect(() => {
-    map.setView(center, hasPosition ? 14 : 12, { animate: true })
-  }, [map, center[0], center[1], hasPosition])
+    if (!follow) return
+    map.setView(center, hasPosition ? Math.max(map.getZoom(), 14) : 12, { animate: true })
+  }, [map, center[0], center[1], hasPosition, follow])
   return null
 }
 
-function Map({ position, center }) {
+function Map({ position, center, trail, follow }) {
   return (
     <div className="map">
       <MapContainer center={center} zoom={position ? 14 : 12} scrollWheelZoom>
-        <RecenterMap center={center} hasPosition={Boolean(position)} />
+        <RecenterMap center={center} hasPosition={Boolean(position)} follow={follow} />
         <TileLayer
           attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
+        {trail && trail.length > 1 && (
+          <Polyline positions={trail} pathOptions={{ color: '#173e70', weight: 4, opacity: 0.75 }} />
+        )}
         {position && (
           <Marker position={position} icon={busIcon}>
             <Popup>ULC Picnic Bus</Popup>
