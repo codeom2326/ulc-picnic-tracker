@@ -936,12 +936,21 @@ export default function App() {
         </header>
       {!token && (
         <nav>
-          <button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>
+          <button
+            className={mode === 'admin' ? 'active' : ''}
+            onClick={() => {
+              setMode('admin')
+              setError('')
+            }}
+          >
             Admin
           </button>
           <button
             className={mode === 'participant' ? 'active' : ''}
-            onClick={() => setMode('participant')}
+            onClick={() => {
+              setMode('participant')
+              setError('')
+            }}
           >
             Participant preview
           </button>
