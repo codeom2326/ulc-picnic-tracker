@@ -196,6 +196,8 @@ export default function App() {
   const [messages, setMessages] = useState([])
   const [attendance, setAttendance] = useState([])
   const [msgDraft, setMsgDraft] = useState('')
+  const [msgSending, setMsgSending] = useState(false)
+  const msgSendingRef = useRef(false)
   const [attNameDraft, setAttNameDraft] = useState('')
   const [attStopDraft, setAttStopDraft] = useState('Pipili Flyover')
   const [attStatusDraft, setAttStatusDraft] = useState('WAITING')
@@ -851,7 +853,9 @@ export default function App() {
   async function postAdminMessage(e) {
     e.preventDefault()
     const body = msgDraft.trim()
-    if (!trip?.id || !body) return
+    if (!trip?.id || !body || msgSendingRef.current) return
+    msgSendingRef.current = true
+    setMsgSending(true)
     try {
       const r = await fetch(`${API}/api/admin/trips/${trip.id}/messages`, {
         method: 'POST',
@@ -860,11 +864,14 @@ export default function App() {
       })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const created = await r.json()
-      setMessages((prev) => [...prev, created])
+      setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]))
       setMsgDraft('')
       setError('')
     } catch (err) {
       setError(err.message)
+    } finally {
+      msgSendingRef.current = false
+      setMsgSending(false)
     }
   }
 
@@ -897,7 +904,7 @@ export default function App() {
       )
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const created = await r.json()
-      setMessages((prev) => [...prev, created])
+      setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]))
       setError('')
       return true
     } catch (err) {
@@ -1143,36 +1150,6 @@ export default function App() {
                   </div>
                 )}
               </div>
-              {bgUrl && (
-                <div className="share">
-                  <b>Track with phone locked (Background GPS app)</b>
-                  <div className="map-controls">
-                    <button
-                      type="button"
-                      className={bgApp === 'traccar' ? 'active' : 'secondary'}
-                      onClick={() => setBgApp('traccar')}
-                    >
-                      Traccar Client (iOS & Android)
-                    </button>
-                    <button
-                      type="button"
-                      className={bgApp === 'owntracks' ? 'active' : 'secondary'}
-                      onClick={() => setBgApp('owntracks')}
-                    >
-                      OwnTracks HTTP
-                    </button>
-                  </div>
-                  <input readOnly value={bgUrl} />
-                  <button type="button" className="secondary" onClick={copyBgUrl}>
-                    {copiedBg ? 'Copied URL!' : 'Copy Server URL'}
-                  </button>
-                  <small>
-                    {bgApp === 'traccar'
-                      ? '1. Tap "Mark LIVE (background app)" above. 2. Install Traccar Client (iOS/Android), paste this Server URL, allow Location "Always" (disable Battery Optimization on Android), set Distance/Interval to ~5s, and turn Service ON. You can now lock your phone.'
-                      : '1. Tap "Mark LIVE (background app)" above. 2. In OwnTracks → Connection → Mode: HTTP, paste this URL and allow Location "Always". You can now lock your phone.'}
-                  </small>
-                </div>
-              )}
               <TripStats
                 position={position}
                 destinationLabel={destLabel}
@@ -1216,6 +1193,7 @@ export default function App() {
                 onDraftChange={setMsgDraft}
                 onSubmit={postAdminMessage}
                 onDelete={deleteMessage}
+                sending={msgSending}
               />
               <AttendanceBoard
                 attendance={attendance}
@@ -1230,6 +1208,36 @@ export default function App() {
                 onToggle={toggleAttendance}
                 onDelete={deleteAttendance}
               />
+              {bgUrl && (
+                <div className="share">
+                  <b>Track with phone locked (Background GPS app)</b>
+                  <div className="map-controls">
+                    <button
+                      type="button"
+                      className={bgApp === 'traccar' ? 'active' : 'secondary'}
+                      onClick={() => setBgApp('traccar')}
+                    >
+                      Traccar Client (iOS & Android)
+                    </button>
+                    <button
+                      type="button"
+                      className={bgApp === 'owntracks' ? 'active' : 'secondary'}
+                      onClick={() => setBgApp('owntracks')}
+                    >
+                      OwnTracks HTTP
+                    </button>
+                  </div>
+                  <input readOnly value={bgUrl} />
+                  <button type="button" className="secondary" onClick={copyBgUrl}>
+                    {copiedBg ? 'Copied URL!' : 'Copy Server URL'}
+                  </button>
+                  <small>
+                    {bgApp === 'traccar'
+                      ? '1. Tap "Mark LIVE (background app)" above. 2. Install Traccar Client (iOS/Android), paste this Server URL, allow Location "Always" (disable Battery Optimization on Android), set Distance/Interval to ~5s, and turn Service ON. You can now lock your phone.'
+                      : '1. Tap "Mark LIVE (background app)" above. 2. In OwnTracks → Connection → Mode: HTTP, paste this URL and allow Location "Always". You can now lock your phone.'}
+                  </small>
+                </div>
+              )}
             </>
           )}
         </section>
@@ -1351,12 +1359,21 @@ function ParticipantPanel({
   onSwitchToActive,
 }) {
   const [commentDraft, setCommentDraft] = useState('')
+  const [commentSending, setCommentSending] = useState(false)
+  const commentSendingRef = useRef(false)
 
   async function handleCommentSubmit(e) {
     e.preventDefault()
-    if (!commentDraft.trim()) return
-    const ok = await onPostComment?.(commentDraft)
-    if (ok) setCommentDraft('')
+    if (!commentDraft.trim() || commentSendingRef.current) return
+    commentSendingRef.current = true
+    setCommentSending(true)
+    try {
+      const ok = await onPostComment?.(commentDraft)
+      if (ok) setCommentDraft('')
+    } finally {
+      commentSendingRef.current = false
+      setCommentSending(false)
+    }
   }
 
   return (
@@ -1454,13 +1471,15 @@ function ParticipantPanel({
         draft={commentDraft}
         onDraftChange={setCommentDraft}
         onSubmit={handleCommentSubmit}
+        sending={commentSending}
       />
       <AttendanceBoard attendance={attendance} isAdmin={false} />
     </section>
   )
 }
 
-function TripFeed({ messages, nowMs, isAdmin, draft, onDraftChange, onSubmit, onDelete }) {
+function TripFeed({ messages, nowMs, isAdmin, draft, onDraftChange, onSubmit, onDelete, sending }) {
+  const orderedMessages = [...messages].reverse()
   return (
     <div className="share">
       <b>
@@ -1474,22 +1493,22 @@ function TripFeed({ messages, nowMs, isAdmin, draft, onDraftChange, onSubmit, on
           maxLength={500}
           placeholder={
             isAdmin
-              ? 'Post update to all visitors (e.g., Picking up 2 persons near Pipili flyover)'
-              : 'Write a comment or message for the bus…'
+              ? 'Write an announcement or reply to visitors…'
+              : 'Write a comment or message for admin & visitors…'
           }
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
           required
         />
-        <button type="submit" className="primary-maroon">
-          {isAdmin ? 'Send Update' : 'Post Comment'}
+        <button type="submit" className="primary-maroon" disabled={sending}>
+          {sending ? 'Sending…' : isAdmin ? 'Send Update' : 'Post Comment'}
         </button>
       </form>
-      {messages.length === 0 ? (
+      {orderedMessages.length === 0 ? (
         <small>No announcements or comments yet.</small>
       ) : (
         <div className="feed-list">
-          {messages.map((m) => (
+          {orderedMessages.map((m) => (
             <div className={'msg-card' + (m.authorRole === 'admin' ? ' admin' : '')} key={m.id}>
               <div className="msg-head">
                 <span className="msg-author">
