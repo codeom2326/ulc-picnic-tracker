@@ -31,11 +31,24 @@ function makeFakePool() {
           created_at: new Date().toISOString(),
           started_at: null,
           stopped_at: null,
+          members_seeded: false,
         };
         trips.push(row);
         return { rows: [row], rowCount: 1 };
       }
-      if (normalized.startsWith("UPDATE picnic_trips SET status = 'LIVE'")) {
+      if (normalized.startsWith('UPDATE picnic_trips SET members_seeded = TRUE')) {
+        const trip = trips.find((t) => t.id === params[0] && !t.members_seeded);
+        if (!trip) return { rows: [], rowCount: 0 };
+        trip.members_seeded = true;
+        return { rows: [{ id: trip.id }], rowCount: 1 };
+      }
+      if (normalized === 'SELECT student_name FROM trip_attendance WHERE trip_id = $1') {
+        const rows = attendance
+          .filter((a) => a.trip_id === params[0])
+          .map((a) => ({ student_name: a.student_name }));
+        return { rows, rowCount: rows.length };
+      }
+      if (normalized.startsWith('UPDATE picnic_trips SET status = \'LIVE\'')) {
         const trip = trips.find((t) => t.id === params[0]);
         if (!trip) return { rows: [], rowCount: 0 };
         trip.status = 'LIVE';
@@ -538,7 +551,11 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(liveExtras.status, 200);
   assert.equal(liveExtras.data.messages.length, 2);
-  assert.equal(liveExtras.data.attendance.length, 2);
+  assert.equal(liveExtras.data.attendance.length, 24);
+  assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Om'));
+  assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Rahul Sharma'));
+  assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Aarav'));
+  assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Kiran' && a.status === 'BOARDED'));
 
   // 10. Stop trip
   const stopped = await invoke(handler, {

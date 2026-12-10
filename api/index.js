@@ -4,6 +4,30 @@ import { ensureSchema, getPool } from './_lib/db.js';
 const DEFAULT_TITLE = 'ULC Picnic 2026';
 const DEFAULT_ORIGIN = 'University Law College, Bhubaneswar';
 const DEFAULT_DESTINATION = 'Jahania';
+const DEFAULT_PICNIC_MEMBERS = [
+  'Om',
+  'Rabi Meher',
+  'Sugyan',
+  'Krishna',
+  'Jyoti',
+  'Ansuman Dhal',
+  'Kapil',
+  'Smruti Ranjan',
+  'Pragyan Gamango',
+  'Nigam Panda',
+  'Diamond',
+  'Archita',
+  'Arpita',
+  'Bishnupriya Maharana',
+  'Shakuntala',
+  'Smrutirekha',
+  'Seemarani',
+  'Tickechan',
+  'Chandan Kumar',
+  'Subhashree',
+  'Smita Sahukar',
+  'Rahul Sharma',
+];
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -200,7 +224,36 @@ function toAttendanceView(row) {
   };
 }
 
+async function ensureDefaultMembersSeeded(pool, tripId) {
+  const claimRes = await pool.query(
+    `UPDATE picnic_trips
+     SET members_seeded = TRUE
+     WHERE id = $1 AND members_seeded = FALSE
+     RETURNING id`,
+    [tripId]
+  );
+  if (claimRes.rowCount === 0) return;
+
+  const existingRes = await pool.query(
+    'SELECT student_name FROM trip_attendance WHERE trip_id = $1',
+    [tripId]
+  );
+  const existingNames = new Set(
+    existingRes.rows.map((r) => String(r.student_name || '').trim().toLowerCase())
+  );
+  for (const name of DEFAULT_PICNIC_MEMBERS) {
+    if (existingNames.has(name.toLowerCase())) continue;
+    await pool.query(
+      `INSERT INTO trip_attendance (trip_id, student_name, pickup_point, status, boarded_at, created_at)
+       VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'BOARDED' THEN NOW() ELSE NULL END, NOW())
+       RETURNING *`,
+      [tripId, name, 'ULC Campus', 'WAITING']
+    );
+  }
+}
+
 async function fetchTripExtras(pool, tripId) {
+  await ensureDefaultMembersSeeded(pool, tripId);
   const [msgRes, attRes] = await Promise.all([
     pool.query(
       `SELECT id, trip_id, author_name, author_role, body, created_at
@@ -300,6 +353,7 @@ export function createHandler(deps = {}) {
            RETURNING *`,
           [title, origin, destination, publicToken]
         );
+        await ensureDefaultMembersSeeded(pool, result.rows[0].id);
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 

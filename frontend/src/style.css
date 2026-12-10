@@ -420,6 +420,19 @@ button.active {
   margin: 14px 0;
 }
 
+.finance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 4px;
+}
+
+@media (max-width: 520px) {
+  .finance-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .stat-card {
   background: linear-gradient(135deg, rgba(255, 253, 248, 0.96) 0%, rgba(246, 236, 218, 0.92) 100%);
   border: 1.5px solid var(--border);

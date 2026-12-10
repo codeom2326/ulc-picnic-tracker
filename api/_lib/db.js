@@ -66,8 +66,13 @@ export async function ensureSchema(dbPool = getPool()) {
           status VARCHAR(255) DEFAULT 'CREATED',
           created_at TIMESTAMPTZ DEFAULT NOW(),
           started_at TIMESTAMPTZ,
-          stopped_at TIMESTAMPTZ
+          stopped_at TIMESTAMPTZ,
+          members_seeded BOOLEAN NOT NULL DEFAULT FALSE
         );
+      `);
+      await dbPool.query(`
+        ALTER TABLE picnic_trips
+        ADD COLUMN IF NOT EXISTS members_seeded BOOLEAN NOT NULL DEFAULT FALSE;
       `);
       await dbPool.query(`
         CREATE TABLE IF NOT EXISTS trip_locations (

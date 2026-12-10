@@ -21,6 +21,42 @@ const ROUTE_STOPS = [
   'Astaranga',
   'Jahania',
 ]
+const PICNIC_MEMBERS = [
+  'Om',
+  'Rabi Meher',
+  'Sugyan',
+  'Krishna',
+  'Jyoti',
+  'Ansuman Dhal',
+  'Kapil',
+  'Smruti Ranjan',
+  'Pragyan Gamango',
+  'Nigam Panda',
+  'Diamond',
+  'Archita',
+  'Arpita',
+  'Bishnupriya Maharana',
+  'Shakuntala',
+  'Smrutirekha',
+  'Seemarani',
+  'Tickechan',
+  'Chandan Kumar',
+  'Subhashree',
+  'Smita Sahukar',
+  'Rahul Sharma',
+]
+const PICNIC_FUND_SUMMARY = {
+  totalCollection: '₹19,800',
+  expensesTillNow: '₹3,000',
+  expensesDetail: 'Traveller booking payment',
+}
+const DEFAULT_FALLBACK_MEMBERS = PICNIC_MEMBERS.map((name, idx) => ({
+  id: `member-${idx + 1}`,
+  studentName: name,
+  pickupPoint: 'ULC Campus',
+  status: 'WAITING',
+  boardedAt: null,
+}))
 const JAHANIA_COORDS = [19.9794, 86.2693]
 const DEFAULT_CENTER = [20.2961, 85.8245]
 
@@ -1256,6 +1292,7 @@ export default function App() {
               your shared <code>/track/...</code> link) and the live bus location will appear here
               automatically.
             </p>
+            <AttendanceBoard attendance={DEFAULT_FALLBACK_MEMBERS} isAdmin={false} />
           </section>
         ) : (
           <ParticipantPanel
@@ -1569,8 +1606,21 @@ function AttendanceBoard({
   return (
     <div className="share">
       <b>
-        Boarding Attendance ({boardedCount} boarded · {waitingCount} to board)
+        Member Display &amp; Boarding Board ({attendance.length} members · {boardedCount}{' '}
+        boarded · {waitingCount} to board)
       </b>
+      <div className="finance-grid" aria-label="Picnic collection and expenses summary">
+        <div className="stat-card">
+          <span className="stat-label">Total Collection</span>
+          <span className="stat-value">{PICNIC_FUND_SUMMARY.totalCollection}</span>
+          <span className="stat-sub">{PICNIC_MEMBERS.length} picnic members</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Expenses Till Now</span>
+          <span className="stat-value">{PICNIC_FUND_SUMMARY.expensesTillNow}</span>
+          <span className="stat-sub">{PICNIC_FUND_SUMMARY.expensesDetail}</span>
+        </div>
+      </div>
       {stopSummary.size > 0 && (
         <div className="telemetry">
           {Array.from(stopSummary.entries()).map(([stop, counts]) => (
@@ -1619,10 +1669,12 @@ function AttendanceBoard({
         <small>No boarding entries added yet.</small>
       ) : (
         <div className="attendance-list">
-          {attendance.map((a) => (
+          {attendance.map((a, idx) => (
             <div className="att-row" key={a.id}>
               <div className="att-info">
-                <b>{a.studentName}</b>
+                <b>
+                  {idx + 1}. {a.studentName}
+                </b>
                 <small>
                   Stop: {a.pickupPoint}
                   {a.boardedAt
