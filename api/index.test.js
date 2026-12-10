@@ -298,6 +298,27 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.ok(secondFix.data.speedKph > 35 && secondFix.data.speedKph < 45);
   pool.query = origQuery;
 
+  // 9e. Traccar Client v9+ JSON payload (coords.speed in m/s -> km/h)
+  const traccarV9 = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=bg/traccar/${id}/test-secret`,
+    body: {
+      device_id: 'bus-phone',
+      location: {
+        timestamp: new Date().toISOString(),
+        coords: {
+          latitude: 20.315,
+          longitude: 85.845,
+          speed: 12.5,
+        },
+      },
+    },
+  });
+  assert.equal(traccarV9.status, 200);
+  assert.equal(traccarV9.data.ok, true);
+  assert.equal(traccarV9.data.location.latitude, 20.315);
+  assert.equal(traccarV9.data.location.speedKph, 45);
+
   // 10. Stop trip
   const stopped = await invoke(handler, {
     method: 'POST',

@@ -140,6 +140,7 @@ export default function App() {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [followBus, setFollowBus] = useState(true)
   const [isSharing, setIsSharing] = useState(false)
+  const [wakeLockActive, setWakeLockActive] = useState(false)
   const [gpsStatus, setGpsStatus] = useState('')
   const [status, setStatus] = useState(() => loadSavedTrip(Boolean(token))?.status || 'Not started')
   const [error, setError] = useState('')
@@ -188,12 +189,14 @@ export default function App() {
     try {
       if ('wakeLock' in navigator && !wakeLockRef.current) {
         wakeLockRef.current = await navigator.wakeLock.request('screen')
+        setWakeLockActive(true)
         wakeLockRef.current.addEventListener('release', () => {
           wakeLockRef.current = null
+          setWakeLockActive(false)
         })
       }
     } catch {
-      // Ignore wake lock rejection on unsupported browsers or low-power mode
+      setWakeLockActive(false)
     }
   }
 
@@ -210,6 +213,7 @@ export default function App() {
       wakeLockRef.current.release().catch(() => {})
       wakeLockRef.current = null
     }
+    setWakeLockActive(false)
     setIsSharing(false)
   }
 
@@ -755,6 +759,7 @@ export default function App() {
                 <div className="telemetry">
                   <Status status={status} />
                   {isSharing && <span className="pill">Heartbeat every 5s</span>}
+                  {wakeLockActive && <span className="pill">Screen Awake: On</span>}
                   {lastUpdated && (
                     <span className="pill">Sent {formatAgo(lastUpdated, nowMs)}</span>
                   )}
@@ -785,6 +790,11 @@ export default function App() {
                   New trip
                 </button>
               </div>
+              {isSharing && (
+                <p className="muted" style={{ marginTop: 10 }}>
+                  ⚠️ Mobile browsers pause GPS if you press the lock button (Wake Lock only prevents auto-sleep while open). To lock your phone and put it in your pocket, use <b>Traccar Client</b> below.
+                </p>
+              )}
               {shareUrl && (
                 <div className="share">
                   <b>Participant link</b>
@@ -820,8 +830,8 @@ export default function App() {
                   </button>
                   <small>
                     {bgApp === 'traccar'
-                      ? '1. Tap "Mark LIVE (background app)" above. 2. Install Traccar Client, paste this Server URL, set Frequency to 5s, and turn Service Status ON. You can now lock your phone.'
-                      : '1. Tap "Mark LIVE (background app)" above. 2. In OwnTracks → Connection → Mode: HTTP, paste this URL. You can now lock your phone.'}
+                      ? '1. Tap "Mark LIVE (background app)" above. 2. Install Traccar Client (iOS/Android), paste this Server URL, allow Location "Always" (disable Battery Optimization on Android), set Distance/Interval to ~5s, and turn Service ON. You can now lock your phone.'
+                      : '1. Tap "Mark LIVE (background app)" above. 2. In OwnTracks → Connection → Mode: HTTP, paste this URL and allow Location "Always". You can now lock your phone.'}
                   </small>
                 </div>
               )}

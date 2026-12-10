@@ -275,7 +275,7 @@ export function createHandler(deps = {}) {
         return res.status(200).json(loc);
       }
 
-      // Traccar Client / OsmAnd / GPSLogger background endpoint (works with locked phone)
+      // Traccar Client (v9+ JSON & legacy OsmAnd) / GPSLogger background endpoint
       match = route.match(/^bg\/traccar\/([^/]+)(?:\/([^/]+))?$/);
       if ((req.method === 'GET' || req.method === 'POST') && match) {
         const id = parseTripId(match[1]);
@@ -287,20 +287,43 @@ export function createHandler(deps = {}) {
         const body = req.method === 'POST' && (qLat == null || qLon == null)
           ? await readJsonBody(req)
           : {};
-        const rawLat = qLat ?? body.lat ?? body.latitude;
-        const rawLon = qLon ?? body.lon ?? body.lng ?? body.longitude;
-        const rawSpeedKph = url.searchParams.get('speedKph') ?? body.speedKph;
-        const rawSpeedKnots = url.searchParams.get('speed') ?? body.speed;
+
+        let rawLat = qLat;
+        let rawLon = qLon;
+        let speedKph = null;
+
+        if (rawLat == null || rawLon == null) {
+          const item = Array.isArray(body)
+            ? body[body.length - 1]
+            : Array.isArray(body?.location)
+              ? body.location[body.location.length - 1]
+              : body?.location || body;
+          const coords = item?.coords || item;
+          rawLat = coords?.latitude ?? coords?.lat;
+          rawLon = coords?.longitude ?? coords?.lon ?? coords?.lng;
+
+          if (item?.coords && coords?.speed != null && Number(coords.speed) >= 0) {
+            // Traccar Client v9+ reports coords.speed in m/s (-1 when unknown)
+            speedKph = Number(coords.speed) * 3.6;
+          } else if (coords?.speedKph != null && coords.speedKph !== '') {
+            speedKph = Number(coords.speedKph);
+          } else if (coords?.speed != null && coords.speed !== '' && Number(coords.speed) >= 0) {
+            speedKph = Number(coords.speed) * 1.852;
+          }
+        } else {
+          const rawSpeedKph = url.searchParams.get('speedKph');
+          const rawSpeedKnots = url.searchParams.get('speed');
+          speedKph =
+            rawSpeedKph != null && rawSpeedKph !== ''
+              ? Number(rawSpeedKph)
+              : rawSpeedKnots != null && rawSpeedKnots !== ''
+                ? Number(rawSpeedKnots) * 1.852
+                : null;
+        }
 
         if (rawLat == null || rawLon == null) {
           throw new HttpError(400, 'Missing lat or lon');
         }
-        const speedKph =
-          rawSpeedKph != null && rawSpeedKph !== ''
-            ? Number(rawSpeedKph)
-            : rawSpeedKnots != null && rawSpeedKnots !== ''
-              ? Number(rawSpeedKnots) * 1.852
-              : null;
 
         const loc = await saveTripLocation(pool, id, Number(rawLat), Number(rawLon), speedKph);
         return res.status(200).json({ ok: true, location: loc });
