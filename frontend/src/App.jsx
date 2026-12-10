@@ -1141,7 +1141,7 @@ export default function App() {
                   {followBus ? 'Following bus' : 'Follow bus'}
                 </button>
               </div>
-              <Map
+              <BusMap
                 position={position}
                 center={center}
                 trail={trail}
@@ -1359,7 +1359,7 @@ function ParticipantPanel({
           </a>
         )}
       </div>
-      <Map
+      <BusMap
         position={position}
         center={center}
         trail={trail}
@@ -1705,7 +1705,7 @@ function TripStats({ position, destinationLabel, speedKph, routeEstimate, nowMs 
   )
 }
 
-function Map({
+function BusMap({
   position,
   center,
   trail,
