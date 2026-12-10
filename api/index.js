@@ -397,12 +397,19 @@ export function createHandler(deps = {}) {
       match = route.match(/^public\/trips\/([^/]+)\/live$/);
       if (req.method === 'GET' && match) {
         const token = decodeURIComponent(match[1]);
-        const tripRes = await pool.query(
-          'SELECT * FROM picnic_trips WHERE public_token = $1',
-          [token]
-        );
+        const tripRes = token === 'active'
+          ? await pool.query(
+              `SELECT * FROM picnic_trips
+               WHERE status = 'LIVE'
+               ORDER BY started_at DESC NULLS LAST, id DESC
+               LIMIT 1`
+            )
+          : await pool.query(
+              'SELECT * FROM picnic_trips WHERE public_token = $1',
+              [token]
+            );
         if (tripRes.rowCount === 0) {
-          throw new HttpError(404, 'Trip not found');
+          throw new HttpError(404, token === 'active' ? 'No active live trip' : 'Trip not found');
         }
         const trip = tripRes.rows[0];
         const rawViewerId = (url.searchParams.get('viewerId') || '').trim().slice(0, 64);

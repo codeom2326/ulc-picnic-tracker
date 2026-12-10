@@ -78,6 +78,11 @@ function makeFakePool() {
         locations.push(row);
         return { rows: [row], rowCount: 1 };
       }
+      if (normalized.startsWith("SELECT * FROM picnic_trips WHERE status = 'LIVE'")) {
+        const liveTrips = trips.filter((t) => t.status === 'LIVE');
+        const latest = liveTrips[liveTrips.length - 1];
+        return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
+      }
       if (normalized === 'SELECT * FROM picnic_trips WHERE public_token = $1') {
         const trip = trips.find((t) => t.public_token === params[0]);
         return { rows: trip ? [trip] : [], rowCount: trip ? 1 : 0 };
@@ -361,6 +366,15 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(viewersRes.data.activeCount, 2);
   assert.equal(viewersRes.data.viewers[0].name, 'Priya');
   assert.equal(viewersRes.data.viewers[1].name, 'Rahul M');
+
+  // 9g. Public active live preview endpoint returns active trip without publicToken
+  const activePreview = await invoke(handler, {
+    url: '/api/index.js?route=public/trips/active/live',
+  });
+  assert.equal(activePreview.status, 200);
+  assert.equal(activePreview.data.trip.status, 'LIVE');
+  assert.equal(activePreview.data.trip.publicToken, undefined);
+  assert.ok(activePreview.data.location);
 
   // 10. Stop trip
   const stopped = await invoke(handler, {

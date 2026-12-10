@@ -159,6 +159,8 @@ export default function App() {
     () => ENV_ADMIN_KEY || sessionStorage.getItem('ulc_admin_key') || ''
   )
   const [trip, setTrip] = useState(() => loadSavedTrip(Boolean(token)))
+  const [previewTrip, setPreviewTrip] = useState(null)
+  const [previewUnavailable, setPreviewUnavailable] = useState(false)
   const [position, setPosition] = useState(null)
   const [trail, setTrail] = useState([])
   const [speedKph, setSpeedKph] = useState(null)
@@ -405,8 +407,12 @@ export default function App() {
     setError('')
   }
 
+  const activeToken = token || (mode === 'participant' ? trip?.publicToken || 'active' : null)
+  const requiresViewerName = Boolean(token)
+
   useEffect(() => {
-    if (!token || !viewerName) return
+    if (!activeToken) return
+    if (requiresViewerName && !viewerName) return
     let active = true
     let inFlight = false
     let pollTimer = null
@@ -434,9 +440,12 @@ export default function App() {
       if (inFlight || document.visibilityState === 'hidden') return null
       inFlight = true
       try {
-        const encoded = encodeURIComponent(token)
-        const viewerQuery = `viewerId=${encodeURIComponent(viewerId)}&viewerName=${encodeURIComponent(viewerName)}`
-        const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live?${viewerQuery}`, {
+        const encoded = encodeURIComponent(activeToken)
+        const viewerQuery =
+          viewerName && activeToken !== 'active'
+            ? `?viewerId=${encodeURIComponent(viewerId)}&viewerName=${encodeURIComponent(viewerName)}`
+            : ''
+        const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live${viewerQuery}`, {
           cache: 'no-store',
         })
 
@@ -449,7 +458,7 @@ export default function App() {
           tripData = data.trip
           locData = data.location
           trailData = data.trail
-        } else if (liveRes.status === 404) {
+        } else if (liveRes.status === 404 && activeToken !== 'active') {
           // Fallback for Spring Boot backend that doesn't implement /live
           const [tripRes, locRes] = await Promise.all([
             fetch(`${API}/api/public/trips/${encoded}`, { cache: 'no-store' }),
@@ -458,12 +467,24 @@ export default function App() {
           if (!tripRes.ok) throw new Error('Invalid tracking link')
           tripData = await tripRes.json()
           locData = locRes.ok ? await parseJsonSafe(locRes) : null
+        } else if (liveRes.status === 404 && activeToken === 'active') {
+          if (active) {
+            setPreviewTrip(null)
+            setPreviewUnavailable(true)
+            setError('')
+          }
+          return null
         } else {
           throw new Error(readErrorMessage(liveRes, await liveRes.text()))
         }
 
         if (!active) return null
-        setTrip(tripData)
+        if (token) {
+          setTrip(tripData)
+        } else {
+          setPreviewTrip(tripData)
+          setPreviewUnavailable(false)
+        }
         setStatus(tripData.status)
         applyLocation(locData, trailData)
         setError('')
@@ -493,9 +514,9 @@ export default function App() {
 
     async function init() {
       const tripData = await fetchLatest()
-      if (!active || !tripData) return
+      if (!active) return
 
-      if (ENABLE_WS) {
+      if (tripData && ENABLE_WS) {
         const wsBase = API || location.origin
         const c = new Client({
           brokerURL: wsBase.replace(/^http/, 'ws') + '/ws',
@@ -511,7 +532,7 @@ export default function App() {
         clientRef.current = c
       }
 
-      currentIntervalMs = tripData.status === 'LIVE' ? 2000 : 8000
+      currentIntervalMs = tripData?.status === 'LIVE' ? 2000 : 5000
       pollTimer = setInterval(fetchLatest, currentIntervalMs)
       document.addEventListener('visibilitychange', handleVisibility)
     }
@@ -524,7 +545,7 @@ export default function App() {
       if (pollTimer) clearInterval(pollTimer)
       clientRef.current?.deactivate()
     }
-  }, [token, viewerId, viewerName])
+  }, [activeToken, requiresViewerName, token, viewerId, viewerName])
 
   // Poll participants watching this trip for the Admin control room
   useEffect(() => {
@@ -620,8 +641,9 @@ export default function App() {
   const bgUrl = trip
     ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey || 'krish2026')}`
     : ''
+  const displayTrip = token ? trip : mode === 'participant' ? previewTrip || trip : trip
   const destCoords = JAHANIA_COORDS
-  const destLabel = trip?.destination || 'Jahania'
+  const destLabel = displayTrip?.destination || 'Jahania'
   const center = position || DEFAULT_CENTER
 
   useEffect(() => {
@@ -750,94 +772,30 @@ export default function App() {
             </form>
           </section>
         ) : (
-        <section className="panel">
-          <h1>{trip?.title || "1st Year Advocates' Picnic 2026"}</h1>
-          <p className="route-line">
-            {trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}
-          </p>
-          <div className="telemetry">
-            <Status status={status} />
-            <span className="pill">
-              Viewing as: {viewerName}
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => {
-                  setViewerDraft(viewerName)
-                  setViewerName('')
-                }}
-              >
-                Change
-              </button>
-            </span>
-            {status === 'LIVE' && (
-              <span className="pill">
-                {stale ? 'Signal delayed' : 'Auto-updating every 2s'}
-              </span>
-            )}
-            {lastUpdated && (
-              <span className="pill">Updated {formatAgo(lastUpdated, nowMs)}</span>
-            )}
-          </div>
-          <TripStats
+          <ParticipantPanel
+            trip={trip}
+            status={status}
+            viewerName={viewerName}
+            onChangeViewer={() => {
+              setViewerDraft(viewerName)
+              setViewerName('')
+            }}
+            stale={stale}
+            lastUpdated={lastUpdated}
+            nowMs={nowMs}
             position={position}
-            destinationLabel={destLabel}
+            destLabel={destLabel}
             speedKph={speedKph}
             routeEstimate={routeEstimate}
-            nowMs={nowMs}
-          />
-          <div className="map-controls">
-            <button
-              type="button"
-              className={followBus ? 'active' : 'secondary'}
-              onClick={() => setFollowBus((v) => !v)}
-            >
-              {followBus ? 'Following bus' : 'Follow bus'}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => refreshParticipantRef.current?.()}
-            >
-              Refresh now
-            </button>
-            {position && (
-              <a
-                className="pill"
-                href={`https://www.google.com/maps/search/?api=1&query=${position[0]},${position[1]}`}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
-              >
-                Open in Google Maps ↗
-              </a>
-            )}
-          </div>
-          <Map
-            position={position}
+            followBus={followBus}
+            onToggleFollow={() => setFollowBus((v) => !v)}
+            onStopFollow={() => setFollowBus(false)}
+            onRefresh={() => refreshParticipantRef.current?.()}
             center={center}
             trail={trail}
-            plannedRoute={routeEstimate.routeLine}
-            destinationCoords={destCoords}
-            destinationLabel={destLabel}
-            follow={followBus}
-            onUserDrag={() => setFollowBus(false)}
-            isLive={status === 'LIVE'}
-            speedKph={speedKph}
+            destCoords={destCoords}
+            isPreview={false}
           />
-          <div className="coords-card">
-            {position
-              ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
-                  lastUpdated ? ` · ${new Date(lastUpdated).toLocaleTimeString()}` : ''
-                }`
-              : status === 'LIVE'
-                ? 'Trip is LIVE — waiting for the admin device to send its first GPS coordinate…'
-                : 'Waiting for the bus GPS location…'}
-          </div>
-          <p className="muted">
-            Keep this page open for live updates. Location may be delayed by network or phone settings.
-          </p>
-        </section>
         )
       ) : mode === 'admin' ? (
         <section className="panel">
@@ -1005,19 +963,148 @@ export default function App() {
           )}
         </section>
       ) : (
-        <section className="panel">
-          <h1>Participant view preview</h1>
-          <p className="muted">
-            After creating a trip in the Admin tab, open its participant link on another device to
-            see the live Advocates&apos; Picnic 2026 map, route trail, and speed updates.
-          </p>
-        </section>
+        !displayTrip && previewUnavailable ? (
+          <section className="panel">
+            <h1>Participant view preview</h1>
+            <p className="muted">
+              No trip is currently LIVE yet. Start GPS tracking in the <b>Admin</b> tab (or open
+              your shared <code>/track/...</code> link) and the live bus location will appear here
+              automatically.
+            </p>
+          </section>
+        ) : (
+          <ParticipantPanel
+            trip={displayTrip}
+            status={displayTrip?.status || status}
+            stale={stale}
+            lastUpdated={lastUpdated}
+            nowMs={nowMs}
+            position={position}
+            destLabel={destLabel}
+            speedKph={speedKph}
+            routeEstimate={routeEstimate}
+            followBus={followBus}
+            onToggleFollow={() => setFollowBus((v) => !v)}
+            onStopFollow={() => setFollowBus(false)}
+            onRefresh={() => refreshParticipantRef.current?.()}
+            center={center}
+            trail={trail}
+            destCoords={destCoords}
+            isPreview={true}
+          />
+        )
       )}
       <footer>
         ⚖️ Utkal University · University Law College · 1st Year Advocates&apos; Picnic 2026
       </footer>
       </main>
     </>
+  )
+}
+
+function ParticipantPanel({
+  trip,
+  status,
+  viewerName,
+  onChangeViewer,
+  stale,
+  lastUpdated,
+  nowMs,
+  position,
+  destLabel,
+  speedKph,
+  routeEstimate,
+  followBus,
+  onToggleFollow,
+  onStopFollow,
+  onRefresh,
+  center,
+  trail,
+  destCoords,
+  isPreview,
+}) {
+  return (
+    <section className="panel">
+      <h1>{trip?.title || "1st Year Advocates' Picnic 2026"}</h1>
+      <p className="route-line">
+        {trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}
+      </p>
+      <div className="telemetry">
+        <Status status={status} />
+        {isPreview ? (
+          <span className="pill">Participant Preview</span>
+        ) : (
+          viewerName && (
+            <span className="pill">
+              Viewing as: {viewerName}
+              <button type="button" className="link-btn" onClick={onChangeViewer}>
+                Change
+              </button>
+            </span>
+          )
+        )}
+        {status === 'LIVE' && (
+          <span className="pill">{stale ? 'Signal delayed' : 'Auto-updating every 2s'}</span>
+        )}
+        {lastUpdated && <span className="pill">Updated {formatAgo(lastUpdated, nowMs)}</span>}
+      </div>
+      <TripStats
+        position={position}
+        destinationLabel={destLabel}
+        speedKph={speedKph}
+        routeEstimate={routeEstimate}
+        nowMs={nowMs}
+      />
+      <div className="map-controls">
+        <button
+          type="button"
+          className={followBus ? 'active' : 'secondary'}
+          onClick={onToggleFollow}
+        >
+          {followBus ? 'Following bus' : 'Follow bus'}
+        </button>
+        <button type="button" className="secondary" onClick={onRefresh}>
+          Refresh now
+        </button>
+        {position && (
+          <a
+            className="pill"
+            href={`https://www.google.com/maps/search/?api=1&query=${position[0]},${position[1]}`}
+            target="_blank"
+            rel="noreferrer"
+            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+          >
+            Open in Google Maps ↗
+          </a>
+        )}
+      </div>
+      <Map
+        position={position}
+        center={center}
+        trail={trail}
+        plannedRoute={routeEstimate.routeLine}
+        destinationCoords={destCoords}
+        destinationLabel={destLabel}
+        follow={followBus}
+        onUserDrag={onStopFollow}
+        isLive={status === 'LIVE'}
+        speedKph={speedKph}
+      />
+      <div className="coords-card">
+        {position
+          ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
+              lastUpdated ? ` · ${new Date(lastUpdated).toLocaleTimeString()}` : ''
+            }`
+          : status === 'LIVE'
+            ? 'Trip is LIVE — waiting for the admin device to send its first GPS coordinate…'
+            : 'Waiting for the bus GPS location…'}
+      </div>
+      {!isPreview && (
+        <p className="muted">
+          Keep this page open for live updates. Location may be delayed by network or phone settings.
+        </p>
+      )}
+    </section>
   )
 }
 
