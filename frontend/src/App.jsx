@@ -168,6 +168,9 @@ export default function App() {
   const [adminKey, setAdminKey] = useState(
     () => ENV_ADMIN_KEY || sessionStorage.getItem('ulc_admin_key') || ''
   )
+  const [adminUnlocked, setAdminUnlocked] = useState(Boolean(ENV_ADMIN_KEY))
+  const [adminPasswordDraft, setAdminPasswordDraft] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
   const [trip, setTrip] = useState(() => loadSavedTrip(Boolean(token)))
   const [previewTrip, setPreviewTrip] = useState(null)
   const [previewUnavailable, setPreviewUnavailable] = useState(false)
@@ -564,9 +567,32 @@ export default function App() {
     }
   }, [activeToken, requiresViewerName, token, viewerId, viewerName])
 
+  // Verify any saved session admin key against the backend before unlocking
+  useEffect(() => {
+    if (token || adminUnlocked || !adminKey) return
+    let active = true
+    fetch(`${API}/api/admin/auth`, {
+      headers: { 'X-Admin-Key': adminKey },
+      cache: 'no-store',
+    })
+      .then((res) => {
+        if (!active) return
+        if (res.ok) {
+          setAdminUnlocked(true)
+        } else if (res.status === 401) {
+          updateAdminKey('')
+          setAdminUnlocked(false)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [token, adminUnlocked, adminKey])
+
   // Auto-restore active LIVE trip for Admin if sessionStorage was empty
   useEffect(() => {
-    if (token || mode !== 'admin' || trip || !adminKey) return
+    if (token || mode !== 'admin' || !adminUnlocked || trip || !adminKey) return
     let active = true
     fetch(`${API}/api/admin/trips/active`, {
       headers: { 'X-Admin-Key': adminKey },
@@ -580,11 +606,11 @@ export default function App() {
     return () => {
       active = false
     }
-  }, [token, mode, trip, adminKey])
+  }, [token, mode, adminUnlocked, trip, adminKey])
 
   // Poll viewers, messages, comments, and boarding attendance for Admin control room
   useEffect(() => {
-    if (token || !trip?.id || !adminKey) {
+    if (token || !adminUnlocked || !trip?.id || !adminKey) {
       setViewersInfo({ total: 0, activeCount: 0, viewers: [] })
       return
     }
@@ -683,8 +709,8 @@ export default function App() {
 
   const shareUrl = trip ? `${location.origin}/track/${trip.publicToken}` : ''
   const apiOrigin = API || location.origin
-  const bgUrl = trip
-    ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey || 'krish2026')}`
+  const bgUrl = trip && adminKey
+    ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey)}`
     : ''
   const displayTrip = token ? trip : mode === 'participant' ? previewTrip || trip : trip
   const destCoords = JAHANIA_COORDS
@@ -745,6 +771,37 @@ export default function App() {
     navigator.clipboard.writeText(shareUrl)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
+  }
+
+  async function unlockAdmin(e) {
+    e.preventDefault()
+    if (!adminPasswordDraft) return
+    setAuthBusy(true)
+    setError('')
+    try {
+      const r = await fetch(`${API}/api/admin/auth`, {
+        headers: { 'X-Admin-Key': adminPasswordDraft },
+        cache: 'no-store',
+      })
+      if (!r.ok) {
+        throw new Error(readErrorMessage(r, await r.text()))
+      }
+      updateAdminKey(adminPasswordDraft)
+      setAdminPasswordDraft('')
+      setAdminUnlocked(true)
+    } catch (err) {
+      setError(err.message || 'Invalid admin password')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  function lockAdmin() {
+    stopWatchers()
+    updateAdminKey('')
+    setAdminPasswordDraft('')
+    setAdminUnlocked(false)
+    setError('')
   }
 
   function copyBgUrl() {
@@ -928,21 +985,35 @@ export default function App() {
           />
         )
       ) : mode === 'admin' ? (
-        <section className="panel">
-          <h1>Admin control room</h1>
-          <p className="muted">Create the trip, then start GPS sharing from this phone.</p>
-          {!ENV_ADMIN_KEY && (
-            <div className="field">
-              <label htmlFor="admin-key-input">Admin key</label>
+        !adminUnlocked ? (
+          <section className="panel">
+            <h1>🔒 Admin Access</h1>
+            <p className="muted">Enter the admin password to open the trip control room.</p>
+            <form className="inline-form" onSubmit={unlockAdmin}>
               <input
-                id="admin-key-input"
                 type="password"
-                placeholder="Enter admin key"
-                value={adminKey}
-                onChange={(e) => updateAdminKey(e.target.value)}
+                placeholder="Enter admin password"
+                value={adminPasswordDraft}
+                onChange={(e) => setAdminPasswordDraft(e.target.value)}
+                required
+                autoFocus
               />
-            </div>
-          )}
+              <button type="submit" className="primary-maroon" disabled={authBusy}>
+                {authBusy ? 'Verifying…' : 'Unlock Admin'}
+              </button>
+            </form>
+          </section>
+        ) : (
+        <section className="panel">
+          <div className="msg-head">
+            <h1>Admin control room</h1>
+            {!ENV_ADMIN_KEY && (
+              <button type="button" className="secondary mini-btn" onClick={lockAdmin}>
+                Lock Admin
+              </button>
+            )}
+          </div>
+          <p className="muted">Create the trip, then start GPS sharing from this phone.</p>
           {!trip ? (
             <button className="primary-maroon" disabled={busy} onClick={createTrip}>
               {busy ? 'Creating…' : 'Create ULC → Jahania trip'}
@@ -1114,6 +1185,7 @@ export default function App() {
             </>
           )}
         </section>
+        )
       ) : !viewerName ? (
         <ViewerNamePrompt
           viewerDraft={viewerDraft}

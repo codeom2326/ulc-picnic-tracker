@@ -514,4 +514,19 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(stopped.status, 200);
   assert.equal(stopped.data.status, 'COMPLETED');
+
+  // 11. Admin auth endpoint & default password Krish@2008
+  delete process.env.ADMIN_KEY;
+  const badAuth = await invoke(handler, {
+    url: '/api/index.js?route=admin/auth',
+    headers: { 'x-admin-key': 'wrong' },
+  });
+  assert.equal(badAuth.status, 401);
+
+  const okAuth = await invoke(handler, {
+    url: '/api/index.js?route=admin/auth',
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(okAuth.status, 200);
+  assert.equal(okAuth.data.ok, true);
 });

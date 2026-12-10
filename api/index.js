@@ -13,17 +13,17 @@ class HttpError extends Error {
 }
 
 function getExpectedAdminKey() {
-  return process.env.ADMIN_KEY || 'krish2026';
+  return process.env.ADMIN_KEY || 'Krish@2008';
 }
 
 function verifyAdminKey(key) {
   if (!key) {
-    throw new HttpError(401, 'Invalid admin key');
+    throw new HttpError(401, 'Invalid admin password');
   }
   const a = Buffer.from(key, 'utf8');
   const b = Buffer.from(getExpectedAdminKey(), 'utf8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    throw new HttpError(401, 'Invalid admin key');
+    throw new HttpError(401, 'Invalid admin password');
   }
 }
 
@@ -279,6 +279,11 @@ export function createHandler(deps = {}) {
       if (req.method === 'GET' && route === 'health') {
         await pool.query('SELECT 1');
         return res.status(200).json({ ok: true, database: 'connected' });
+      }
+
+      if (req.method === 'GET' && route === 'admin/auth') {
+        checkAdmin(req);
+        return res.status(200).json({ ok: true });
       }
 
       if (req.method === 'POST' && route === 'admin/trips') {
