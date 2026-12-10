@@ -9,6 +9,44 @@ const API = (
 const ENABLE_WS = import.meta.env.VITE_ENABLE_WS === 'true'
 const ENV_ADMIN_KEY = import.meta.env.VITE_ADMIN_KEY || ''
 const TRIP_STORAGE_KEY = 'ulc_active_trip'
+const JAHANIA_COORDS = [19.9794, 86.2693]
+const DEFAULT_CENTER = [20.2961, 85.8245]
+
+const destinationIcon = L.divIcon({
+  className: 'dest-marker-wrap',
+  iconSize: [32, 32],
+  iconAnchor: [16, 16],
+  popupAnchor: [0, -16],
+  html: '<div class="dest-badge" title="Destination">🏁</div>',
+})
+
+function haversineMeters(from, to) {
+  if (!from || !to) return null
+  const R = 6371000
+  const toRad = (d) => (d * Math.PI) / 180
+  const dLat = toRad(to[0] - from[0])
+  const dLon = toRad(to[1] - from[1])
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(from[0])) * Math.cos(toRad(to[0])) * Math.sin(dLon / 2) ** 2
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function formatDistance(meters) {
+  if (meters == null) return '—'
+  if (meters < 1000) return `${Math.round(meters)} m`
+  return `${(meters / 1000).toFixed(1)} km`
+}
+
+function formatDuration(seconds) {
+  if (seconds == null || !Number.isFinite(seconds)) return '—'
+  const totalMin = Math.max(1, Math.round(seconds / 60))
+  const hrs = Math.floor(totalMin / 60)
+  const mins = totalMin % 60
+  if (hrs === 0) return `${mins} min`
+  if (mins === 0) return `${hrs} hr`
+  return `${hrs} hr ${mins} min`
+}
 
 const BUS_SVG = `<svg viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
   <rect x="4" y="3" width="16" height="14" rx="3.2" fill="#f5c542" stroke="#fff8e7" stroke-width="1.2"/>
@@ -116,6 +154,8 @@ export default function App() {
   const lastSentAtRef = useRef(0)
   const clientRef = useRef(null)
   const refreshParticipantRef = useRef(null)
+  const lastRoutedRef = useRef({ point: null, at: 0 })
+  const [roadRoute, setRoadRoute] = useState(null)
 
   const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey }
 
@@ -514,7 +554,54 @@ export default function App() {
   const bgUrl = trip
     ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey || 'krish2026')}`
     : ''
-  const center = position || [20.2961, 85.8245]
+  const destCoords = JAHANIA_COORDS
+  const destLabel = trip?.destination || 'Jahania'
+  const center = position || DEFAULT_CENTER
+
+  useEffect(() => {
+    if (!position) {
+      setRoadRoute(null)
+      lastRoutedRef.current = { point: null, at: 0 }
+      return
+    }
+    const prev = lastRoutedRef.current
+    const moved = prev.point ? haversineMeters(prev.point, position) : Infinity
+    const elapsed = Date.now() - prev.at
+    if (prev.point && moved < 300 && elapsed < 30000) return
+
+    const controller = new AbortController()
+    lastRoutedRef.current = { point: position, at: Date.now() }
+
+    fetch(
+      `https://router.project-osrm.org/route/v1/driving/${position[1]},${position[0]};${destCoords[1]},${destCoords[0]}?overview=simplified&geometries=geojson`,
+      { signal: controller.signal }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const route = data?.routes?.[0]
+        if (!route) return
+        const coords = Array.isArray(route.geometry?.coordinates)
+          ? route.geometry.coordinates.map(([lon, lat]) => [lat, lon])
+          : null
+        setRoadRoute({
+          distanceMeters: route.distance,
+          durationSeconds: route.duration,
+          routeLine: coords,
+          isRoad: true,
+        })
+      })
+      .catch(() => {})
+
+    return () => controller.abort()
+  }, [position?.[0], position?.[1], destCoords[0], destCoords[1]])
+
+  const straightMeters = position ? haversineMeters(position, destCoords) : null
+  const routeEstimate = roadRoute || {
+    distanceMeters: straightMeters != null ? straightMeters * 1.25 : null,
+    durationSeconds: null,
+    routeLine: null,
+    isRoad: false,
+  }
   const stale =
     status === 'LIVE' &&
     lastUpdated &&
@@ -579,10 +666,14 @@ export default function App() {
             {lastUpdated && (
               <span className="pill">Updated {formatAgo(lastUpdated, nowMs)}</span>
             )}
-            {speedKph != null && Number.isFinite(speedKph) && (
-              <span className="pill">{Math.round(speedKph)} km/h</span>
-            )}
           </div>
+          <TripStats
+            position={position}
+            destinationLabel={destLabel}
+            speedKph={speedKph}
+            routeEstimate={routeEstimate}
+            nowMs={nowMs}
+          />
           <div className="map-controls">
             <button
               type="button"
@@ -614,6 +705,9 @@ export default function App() {
             position={position}
             center={center}
             trail={trail}
+            plannedRoute={routeEstimate.routeLine}
+            destinationCoords={destCoords}
+            destinationLabel={destLabel}
             follow={followBus}
             isLive={status === 'LIVE'}
             speedKph={speedKph}
@@ -731,10 +825,20 @@ export default function App() {
                   </small>
                 </div>
               )}
+              <TripStats
+                position={position}
+                destinationLabel={destLabel}
+                speedKph={speedKph}
+                routeEstimate={routeEstimate}
+                nowMs={nowMs}
+              />
               <Map
                 position={position}
                 center={center}
                 trail={trail}
+                plannedRoute={routeEstimate.routeLine}
+                destinationCoords={destCoords}
+                destinationLabel={destLabel}
                 follow={true}
                 isLive={status === 'LIVE'}
                 speedKph={speedKph}
@@ -783,7 +887,97 @@ function RecenterMap({ center, hasPosition, follow }) {
   return null
 }
 
-function Map({ position, center, trail, follow, isLive, speedKph }) {
+function TripStats({ position, destinationLabel, speedKph, routeEstimate, nowMs }) {
+  const hasPos = Boolean(position)
+  const distMeters = routeEstimate?.distanceMeters
+  const arrived = hasPos && distMeters != null && distMeters <= 150
+
+  let speedLabel = '—'
+  let speedSub = 'Waiting for GPS'
+  if (hasPos) {
+    if (speedKph != null && Number.isFinite(speedKph)) {
+      const rounded = Math.round(speedKph)
+      speedLabel = `${rounded} km/h`
+      speedSub = rounded < 3 ? 'Stopped / idling' : 'Moving live'
+    } else {
+      speedLabel = '0 km/h'
+      speedSub = 'Calculating speed…'
+    }
+  }
+
+  let distLabel = '—'
+  let distSub = `to ${destinationLabel}`
+  if (hasPos && distMeters != null) {
+    if (arrived) {
+      distLabel = 'Arrived'
+      distSub = `At ${destinationLabel}`
+    } else {
+      distLabel = formatDistance(distMeters)
+      distSub = `${routeEstimate.isRoad ? 'By road' : 'Approx. road'} to ${destinationLabel}`
+    }
+  }
+
+  let etaLabel = '—'
+  let etaSub = 'Waiting for GPS'
+  if (hasPos && distMeters != null) {
+    if (arrived) {
+      etaLabel = 'Arrived'
+      etaSub = 'Reached destination'
+    } else {
+      let etaSeconds = null
+      if (routeEstimate.isRoad && routeEstimate.durationSeconds > 0) {
+        if (speedKph != null && Number.isFinite(speedKph) && speedKph >= 10) {
+          const osrmKph = (distMeters / 1000) / (routeEstimate.durationSeconds / 3600)
+          const blendedKph = 0.6 * speedKph + 0.4 * osrmKph
+          etaSeconds = ((distMeters / 1000) / blendedKph) * 3600
+        } else {
+          etaSeconds = routeEstimate.durationSeconds
+        }
+      } else {
+        const fallbackKph = speedKph != null && Number.isFinite(speedKph) && speedKph >= 10 ? speedKph : 40
+        etaSeconds = ((distMeters / 1000) / fallbackKph) * 3600
+      }
+      etaLabel = formatDuration(etaSeconds)
+      const arrivalTime = new Date(nowMs + etaSeconds * 1000).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      etaSub = `Arrives ~${arrivalTime}`
+    }
+  }
+
+  return (
+    <div className="stats-grid">
+      <div className="stat-card">
+        <span className="stat-label">Bus Speed</span>
+        <span className="stat-value">{speedLabel}</span>
+        <span className="stat-sub">{speedSub}</span>
+      </div>
+      <div className="stat-card">
+        <span className="stat-label">Distance Left</span>
+        <span className="stat-value">{distLabel}</span>
+        <span className="stat-sub">{distSub}</span>
+      </div>
+      <div className="stat-card">
+        <span className="stat-label">Est. Arrival</span>
+        <span className="stat-value">{etaLabel}</span>
+        <span className="stat-sub">{etaSub}</span>
+      </div>
+    </div>
+  )
+}
+
+function Map({
+  position,
+  center,
+  trail,
+  plannedRoute,
+  destinationCoords,
+  destinationLabel,
+  follow,
+  isLive,
+  speedKph,
+}) {
   const headingDeg = useMemo(() => computeTrailHeading(trail), [trail])
   const busIcon = useMemo(
     () => createBusNavigationIcon(isLive, headingDeg),
@@ -798,8 +992,22 @@ function Map({ position, center, trail, follow, isLive, speedKph }) {
           attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
+        {plannedRoute && plannedRoute.length > 1 && (
+          <Polyline
+            positions={plannedRoute}
+            pathOptions={{ color: '#0f2342', weight: 3, opacity: 0.55, dashArray: '8 8' }}
+          />
+        )}
         {trail && trail.length > 1 && (
           <Polyline positions={trail} pathOptions={{ color: '#6e1123', weight: 4, opacity: 0.85 }} />
+        )}
+        {destinationCoords && (
+          <Marker position={destinationCoords} icon={destinationIcon}>
+            <Popup>
+              <b>{destinationLabel}</b>
+              <div>Picnic Destination</div>
+            </Popup>
+          </Marker>
         )}
         {position && (
           <Marker position={position} icon={busIcon}>

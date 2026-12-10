@@ -77,6 +77,17 @@ async function readJsonBody(req) {
   }
 }
 
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 async function saveTripLocation(pool, id, lat, lon, speedKph) {
   if (
     !Number.isFinite(lat) || lat < -90 || lat > 90 ||
@@ -97,11 +108,43 @@ async function saveTripLocation(pool, id, lat, lon, speedKph) {
     throw new HttpError(409, 'Trip is not live');
   }
 
+  let resolvedSpeed = speedKph;
+  if (resolvedSpeed === null) {
+    const prevRes = await pool.query(
+      `SELECT latitude, longitude, recorded_at
+       FROM trip_locations
+       WHERE trip_id = $1
+       ORDER BY recorded_at DESC, id DESC
+       LIMIT 1`,
+      [id]
+    );
+    if (prevRes.rowCount > 0) {
+      const prev = prevRes.rows[0];
+      const dtSec = (Date.now() - new Date(prev.recorded_at).getTime()) / 1000;
+      const distMeters = haversineMeters(
+        Number(prev.latitude),
+        Number(prev.longitude),
+        lat,
+        lon
+      );
+      if (dtSec >= 1 && dtSec <= 300) {
+        if (distMeters < 5) {
+          resolvedSpeed = 0;
+        } else {
+          const candidate = (distMeters / 1000) / (dtSec / 3600);
+          if (candidate <= 160) {
+            resolvedSpeed = Math.round(candidate * 10) / 10;
+          }
+        }
+      }
+    }
+  }
+
   const locRes = await pool.query(
     `INSERT INTO trip_locations (trip_id, latitude, longitude, speed_kph, recorded_at)
      VALUES ($1, $2, $3, $4, NOW())
      RETURNING *`,
-    [id, lat, lon, speedKph]
+    [id, lat, lon, resolvedSpeed]
   );
   return toLocationView(locRes.rows[0]);
 }

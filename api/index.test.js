@@ -73,7 +73,10 @@ function makeFakePool() {
         const tripLocs = locations.filter((l) => l.trip_id === params[0]).slice(-200);
         return { rows: tripLocs, rowCount: tripLocs.length };
       }
-      if (normalized.startsWith('SELECT * FROM trip_locations WHERE trip_id = $1')) {
+      if (
+        normalized.startsWith('SELECT * FROM trip_locations WHERE trip_id = $1') ||
+        normalized.startsWith('SELECT latitude, longitude, recorded_at FROM trip_locations WHERE trip_id = $1')
+      ) {
         const tripLocs = locations.filter((l) => l.trip_id === params[0]);
         const latest = tripLocs[tripLocs.length - 1];
         return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
@@ -252,6 +255,48 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(liveAfterBg.data.location.latitude, 20.312);
   assert.equal(liveAfterBg.data.location.speedKph, 48);
   assert.equal(liveAfterBg.data.trail.length, 4);
+
+  // 9d. Automatic Haversine speed fallback when speedKph is null
+  pool._locations = undefined;
+  const speedFallbackTrip = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/trips',
+    headers: { 'x-admin-key': 'test-secret' },
+    body: {},
+  });
+  const sId = speedFallbackTrip.data.id;
+  await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${sId}/start`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  const origQuery = pool.query.bind(pool);
+  let customFirstRecorded = new Date(Date.now() - 10000).toISOString();
+  await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${sId}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 20.300, longitude: 85.820 },
+  });
+  pool.query = async (sql, params) => {
+    const res = await origQuery(sql, params);
+    if (sql.includes('SELECT latitude, longitude, recorded_at')) {
+      return {
+        rows: [{ ...res.rows[0], recorded_at: customFirstRecorded }],
+        rowCount: res.rowCount,
+      };
+    }
+    return res;
+  };
+  const secondFix = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${sId}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 20.301, longitude: 85.820 },
+  });
+  assert.equal(secondFix.status, 200);
+  assert.ok(secondFix.data.speedKph > 35 && secondFix.data.speedKph < 45);
+  pool.query = origQuery;
 
   // 10. Stop trip
   const stopped = await invoke(handler, {
