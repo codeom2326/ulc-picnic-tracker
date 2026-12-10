@@ -11,6 +11,16 @@ const ENV_ADMIN_KEY = import.meta.env.VITE_ADMIN_KEY || ''
 const TRIP_STORAGE_KEY = 'ulc_active_trip'
 const VIEWER_ID_KEY = 'ulc_viewer_id'
 const VIEWER_NAME_KEY = 'ulc_viewer_name'
+const ROUTE_STOPS = [
+  'ULC Campus',
+  'Vani Vihar',
+  'Rasulgarh',
+  'Kalpana Square',
+  'Pipili Flyover',
+  'Nimapada',
+  'Astaranga',
+  'Jahania',
+]
 const JAHANIA_COORDS = [19.9794, 86.2693]
 const DEFAULT_CENTER = [20.2961, 85.8245]
 
@@ -180,6 +190,12 @@ export default function App() {
   const [viewerName, setViewerName] = useState(() => getSavedViewerName())
   const [viewerDraft, setViewerDraft] = useState(() => getSavedViewerName())
   const [viewersInfo, setViewersInfo] = useState({ total: 0, activeCount: 0, viewers: [] })
+  const [messages, setMessages] = useState([])
+  const [attendance, setAttendance] = useState([])
+  const [msgDraft, setMsgDraft] = useState('')
+  const [attNameDraft, setAttNameDraft] = useState('')
+  const [attStopDraft, setAttStopDraft] = useState('Pipili Flyover')
+  const [attStatusDraft, setAttStatusDraft] = useState('WAITING')
 
   const watchRef = useRef(null)
   const heartbeatRef = useRef(null)
@@ -457,6 +473,8 @@ export default function App() {
           tripData = data.trip
           locData = data.location
           trailData = data.trail
+          if (Array.isArray(data.messages)) setMessages(data.messages)
+          if (Array.isArray(data.attendance)) setAttendance(data.attendance)
         } else if (liveRes.status === 404 && activeToken !== 'active') {
           // Fallback for Spring Boot backend that doesn't implement /live
           const [tripRes, locRes] = await Promise.all([
@@ -564,31 +582,41 @@ export default function App() {
     }
   }, [token, mode, trip, adminKey])
 
-  // Poll participants watching this trip for the Admin control room
+  // Poll viewers, messages, comments, and boarding attendance for Admin control room
   useEffect(() => {
     if (token || !trip?.id || !adminKey) {
       setViewersInfo({ total: 0, activeCount: 0, viewers: [] })
       return
     }
     let active = true
-    async function pollViewers() {
+    async function pollAdminExtras() {
       if (document.visibilityState === 'hidden') return
       try {
-        const res = await fetch(`${API}/api/admin/trips/${trip.id}/viewers`, {
-          headers: { 'X-Admin-Key': adminKey },
-          cache: 'no-store',
-        })
-        if (!res.ok || !active) return
-        const data = await res.json()
-        if (active && Array.isArray(data.viewers)) {
-          setViewersInfo(data)
+        const [vRes, dRes] = await Promise.all([
+          fetch(`${API}/api/admin/trips/${trip.id}/viewers`, {
+            headers: { 'X-Admin-Key': adminKey },
+            cache: 'no-store',
+          }),
+          fetch(`${API}/api/admin/trips/${trip.id}/details`, {
+            headers: { 'X-Admin-Key': adminKey },
+            cache: 'no-store',
+          }),
+        ])
+        if (vRes.ok && active) {
+          const data = await vRes.json()
+          if (active && Array.isArray(data.viewers)) setViewersInfo(data)
+        }
+        if (dRes.ok && active) {
+          const details = await dRes.json()
+          if (active && Array.isArray(details.messages)) setMessages(details.messages)
+          if (active && Array.isArray(details.attendance)) setAttendance(details.attendance)
         }
       } catch {
-        // Ignore transient viewer polling errors
+        // Ignore transient admin polling errors
       }
     }
-    pollViewers()
-    const id = setInterval(pollViewers, 3000)
+    pollAdminExtras()
+    const id = setInterval(pollAdminExtras, 3000)
     return () => {
       active = false
       clearInterval(id)
@@ -726,6 +754,114 @@ export default function App() {
     setTimeout(() => setCopiedBg(false), 2000)
   }
 
+  async function postAdminMessage(e) {
+    e.preventDefault()
+    const body = msgDraft.trim()
+    if (!trip?.id || !body) return
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/messages`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ body, authorName: 'Trip Admin' }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const created = await r.json()
+      setMessages((prev) => [...prev, created])
+      setMsgDraft('')
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function deleteMessage(msgId) {
+    if (!trip?.id) return
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/messages/${msgId}/delete`, {
+        method: 'POST',
+        headers,
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      setMessages((prev) => prev.filter((m) => m.id !== msgId))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function postParticipantComment(text) {
+    const targetToken = activeToken || displayTrip?.publicToken
+    const body = text.trim()
+    if (!targetToken || !viewerName || !body) return false
+    try {
+      const r = await fetch(
+        `${API}/api/public/trips/${encodeURIComponent(targetToken)}/messages`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ authorName: viewerName, body }),
+        }
+      )
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const created = await r.json()
+      setMessages((prev) => [...prev, created])
+      setError('')
+      return true
+    } catch (err) {
+      setError(err.message)
+      return false
+    }
+  }
+
+  async function addAttendance(e) {
+    e.preventDefault()
+    const studentName = attNameDraft.trim()
+    const pickupPoint = attStopDraft.trim()
+    if (!trip?.id || !studentName || !pickupPoint) return
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ studentName, pickupPoint, status: attStatusDraft }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const created = await r.json()
+      setAttendance((prev) => [...prev, created])
+      setAttNameDraft('')
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function toggleAttendance(attId) {
+    if (!trip?.id) return
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance/${attId}/toggle`, {
+        method: 'POST',
+        headers,
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const updated = await r.json()
+      setAttendance((prev) => prev.map((a) => (a.id === attId ? updated : a)))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function deleteAttendance(attId) {
+    if (!trip?.id) return
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance/${attId}/delete`, {
+        method: 'POST',
+        headers,
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      setAttendance((prev) => prev.filter((a) => a.id !== attId))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   return (
     <>
       <div className="page-bg" aria-hidden="true" />
@@ -786,6 +922,10 @@ export default function App() {
             trail={trail}
             destCoords={destCoords}
             isPreview={false}
+            messages={messages}
+            attendance={attendance}
+            nowMs={nowMs}
+            onPostComment={postParticipantComment}
           />
         )
       ) : mode === 'admin' ? (
@@ -950,6 +1090,28 @@ export default function App() {
                     }`
                   : gpsStatus || 'GPS location will appear after tracking starts.'}
               </div>
+              <TripFeed
+                messages={messages}
+                nowMs={nowMs}
+                isAdmin={true}
+                draft={msgDraft}
+                onDraftChange={setMsgDraft}
+                onSubmit={postAdminMessage}
+                onDelete={deleteMessage}
+              />
+              <AttendanceBoard
+                attendance={attendance}
+                isAdmin={true}
+                nameDraft={attNameDraft}
+                onNameChange={setAttNameDraft}
+                stopDraft={attStopDraft}
+                onStopChange={setAttStopDraft}
+                statusDraft={attStatusDraft}
+                onStatusChange={setAttStatusDraft}
+                onAdd={addAttendance}
+                onToggle={toggleAttendance}
+                onDelete={deleteAttendance}
+              />
             </>
           )}
         </section>
@@ -992,6 +1154,9 @@ export default function App() {
             trail={trail}
             destCoords={destCoords}
             isPreview={true}
+            messages={messages}
+            attendance={attendance}
+            onPostComment={postParticipantComment}
           />
         )}
       <footer>
@@ -1058,7 +1223,19 @@ function ParticipantPanel({
   trail,
   destCoords,
   isPreview,
+  messages,
+  attendance,
+  onPostComment,
 }) {
+  const [commentDraft, setCommentDraft] = useState('')
+
+  async function handleCommentSubmit(e) {
+    e.preventDefault()
+    if (!commentDraft.trim()) return
+    const ok = await onPostComment?.(commentDraft)
+    if (ok) setCommentDraft('')
+  }
+
   return (
     <section className="panel">
       <h1>{trip?.title || "1st Year Advocates' Picnic 2026"}</h1>
@@ -1137,7 +1314,201 @@ function ParticipantPanel({
           Keep this page open for live updates. Location may be delayed by network or phone settings.
         </p>
       )}
+      <TripFeed
+        messages={messages}
+        nowMs={nowMs}
+        isAdmin={false}
+        draft={commentDraft}
+        onDraftChange={setCommentDraft}
+        onSubmit={handleCommentSubmit}
+      />
+      <AttendanceBoard attendance={attendance} isAdmin={false} />
     </section>
+  )
+}
+
+function TripFeed({ messages, nowMs, isAdmin, draft, onDraftChange, onSubmit, onDelete }) {
+  return (
+    <div className="share">
+      <b>
+        {isAdmin
+          ? `Announcements & Visitor Comments (${messages.length})`
+          : `Admin Updates & Comments (${messages.length})`}
+      </b>
+      <form className="inline-form" onSubmit={onSubmit}>
+        <input
+          type="text"
+          maxLength={500}
+          placeholder={
+            isAdmin
+              ? 'Post update to all visitors (e.g., Picking up 2 persons near Pipili flyover)'
+              : 'Write a comment or message for the bus…'
+          }
+          value={draft}
+          onChange={(e) => onDraftChange(e.target.value)}
+          required
+        />
+        <button type="submit" className="primary-maroon">
+          {isAdmin ? 'Send Update' : 'Post Comment'}
+        </button>
+      </form>
+      {messages.length === 0 ? (
+        <small>No announcements or comments yet.</small>
+      ) : (
+        <div className="feed-list">
+          {messages.map((m) => (
+            <div className={'msg-card' + (m.authorRole === 'admin' ? ' admin' : '')} key={m.id}>
+              <div className="msg-head">
+                <span className="msg-author">
+                  <span>{m.authorName}</span>
+                  <span className={'role-badge' + (m.authorRole === 'admin' ? ' admin' : '')}>
+                    {m.authorRole === 'admin' ? 'Admin' : 'Visitor'}
+                  </span>
+                </span>
+                <span className="muted">
+                  {formatAgo(m.createdAt, nowMs)}
+                  {isAdmin && (
+                    <>
+                      {' · '}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => onDelete?.(m.id)}
+                      >
+                        Delete
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="msg-body">{m.body}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AttendanceBoard({
+  attendance,
+  isAdmin,
+  nameDraft,
+  onNameChange,
+  stopDraft,
+  onStopChange,
+  statusDraft,
+  onStatusChange,
+  onAdd,
+  onToggle,
+  onDelete,
+}) {
+  const boardedCount = attendance.filter((a) => a.status === 'BOARDED').length
+  const waitingCount = attendance.length - boardedCount
+
+  const stopSummary = new Map()
+  for (const row of attendance) {
+    const entry = stopSummary.get(row.pickupPoint) || { boarded: 0, waiting: 0 }
+    if (row.status === 'BOARDED') entry.boarded += 1
+    else entry.waiting += 1
+    stopSummary.set(row.pickupPoint, entry)
+  }
+
+  return (
+    <div className="share">
+      <b>
+        Boarding Attendance ({boardedCount} boarded · {waitingCount} to board)
+      </b>
+      {stopSummary.size > 0 && (
+        <div className="telemetry">
+          {Array.from(stopSummary.entries()).map(([stop, counts]) => (
+            <span className="pill" key={stop}>
+              {stop}: {counts.boarded > 0 ? `${counts.boarded} boarded` : ''}
+              {counts.boarded > 0 && counts.waiting > 0 ? ' · ' : ''}
+              {counts.waiting > 0 ? `${counts.waiting} waiting` : ''}
+            </span>
+          ))}
+        </div>
+      )}
+      {isAdmin && (
+        <form className="inline-form" onSubmit={onAdd}>
+          <input
+            type="text"
+            maxLength={120}
+            placeholder="Student / passenger name"
+            value={nameDraft}
+            onChange={(e) => onNameChange(e.target.value)}
+            required
+          />
+          <input
+            type="text"
+            list="ulc-route-stops"
+            maxLength={160}
+            placeholder="Boarding stop (e.g., Pipili Flyover)"
+            value={stopDraft}
+            onChange={(e) => onStopChange(e.target.value)}
+            required
+          />
+          <datalist id="ulc-route-stops">
+            {ROUTE_STOPS.map((stop) => (
+              <option value={stop} key={stop} />
+            ))}
+          </datalist>
+          <select value={statusDraft} onChange={(e) => onStatusChange(e.target.value)}>
+            <option value="WAITING">To board (Waiting)</option>
+            <option value="BOARDED">Boarded</option>
+          </select>
+          <button type="submit" className="primary-maroon">
+            Add
+          </button>
+        </form>
+      )}
+      {attendance.length === 0 ? (
+        <small>No boarding entries added yet.</small>
+      ) : (
+        <div className="attendance-list">
+          {attendance.map((a) => (
+            <div className="att-row" key={a.id}>
+              <div className="att-info">
+                <b>{a.studentName}</b>
+                <small>
+                  Stop: {a.pickupPoint}
+                  {a.boardedAt
+                    ? ` · Boarded at ${new Date(a.boardedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
+                </small>
+              </div>
+              <div className="att-actions">
+                <span className={'att-badge ' + (a.status === 'BOARDED' ? 'boarded' : 'waiting')}>
+                  {a.status === 'BOARDED' ? '● Boarded' : `● To board · ${a.pickupPoint}`}
+                </span>
+                {isAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      className="secondary mini-btn"
+                      onClick={() => onToggle?.(a.id)}
+                    >
+                      {a.status === 'BOARDED' ? 'Mark Waiting' : 'Mark Boarded'}
+                    </button>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => onDelete?.(a.id)}
+                    >
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 

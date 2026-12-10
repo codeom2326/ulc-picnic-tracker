@@ -546,6 +546,142 @@ button.active {
   box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
 }
 
+.inline-form select {
+  padding: 11px 12px;
+  border: 1.5px solid #d9c8a5;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.feed-list,
+.attendance-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.msg-card {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: grid;
+  gap: 5px;
+}
+
+.msg-card.admin {
+  background: linear-gradient(135deg, rgba(255, 248, 231, 0.98) 0%, rgba(251, 240, 217, 0.95) 100%);
+  border-left: 4px solid var(--maroon);
+}
+
+.msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.msg-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.role-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  background: #e9e2d2;
+  color: var(--navy);
+}
+
+.role-badge.admin {
+  background: var(--maroon);
+  color: #fff8e7;
+}
+
+.msg-body {
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.att-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.att-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.att-info b {
+  font-size: 14px;
+  color: var(--navy);
+}
+
+.att-info small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.att-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.att-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.att-badge.boarded {
+  background: #dcfce7;
+  color: #146c37;
+  border: 1px solid #86efac;
+}
+
+.att-badge.waiting {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+.mini-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
 .coords-card {
   margin-top: 14px;
   padding: 12px 15px;

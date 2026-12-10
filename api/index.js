@@ -41,7 +41,7 @@ function setCorsHeaders(req, res) {
   const allowedOrigin = process.env.FRONTEND_ORIGIN || req.headers.origin || '*';
   res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Key');
   res.setHeader('Cache-Control', 'no-store');
 }
@@ -177,6 +177,75 @@ function toLocationView(row) {
   };
 }
 
+function toMessageView(row) {
+  return {
+    id: Number(row.id),
+    tripId: Number(row.trip_id),
+    authorName: row.author_name,
+    authorRole: row.author_role,
+    body: row.body,
+    createdAt: row.created_at,
+  };
+}
+
+function toAttendanceView(row) {
+  return {
+    id: Number(row.id),
+    tripId: Number(row.trip_id),
+    studentName: row.student_name,
+    pickupPoint: row.pickup_point,
+    status: row.status,
+    boardedAt: row.boarded_at,
+    createdAt: row.created_at,
+  };
+}
+
+async function fetchTripExtras(pool, tripId) {
+  const [msgRes, attRes] = await Promise.all([
+    pool.query(
+      `SELECT id, trip_id, author_name, author_role, body, created_at
+       FROM (
+         SELECT id, trip_id, author_name, author_role, body, created_at
+         FROM trip_messages
+         WHERE trip_id = $1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 50
+       ) recent
+       ORDER BY created_at ASC, id ASC`,
+      [tripId]
+    ),
+    pool.query(
+      `SELECT id, trip_id, student_name, pickup_point, status, boarded_at, created_at
+       FROM trip_attendance
+       WHERE trip_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [tripId]
+    ),
+  ]);
+  return {
+    messages: msgRes.rows.map(toMessageView),
+    attendance: attRes.rows.map(toAttendanceView),
+  };
+}
+
+async function resolvePublicTrip(pool, token) {
+  const tripRes = token === 'active'
+    ? await pool.query(
+        `SELECT * FROM picnic_trips
+         WHERE status = 'LIVE'
+         ORDER BY started_at DESC NULLS LAST, id DESC
+         LIMIT 1`
+      )
+    : await pool.query(
+        'SELECT * FROM picnic_trips WHERE public_token = $1',
+        [token]
+      );
+  if (tripRes.rowCount === 0) {
+    throw new HttpError(404, token === 'active' ? 'No active live trip' : 'Trip not found');
+  }
+  return tripRes.rows[0];
+}
+
 function parseTripId(rawId) {
   if (!/^\d+$/.test(rawId)) {
     throw new HttpError(400, 'Invalid trip id');
@@ -310,6 +379,114 @@ export function createHandler(deps = {}) {
         });
       }
 
+      match = route.match(/^admin\/trips\/([^/]+)\/details$/);
+      if (req.method === 'GET' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const tripRes = await pool.query('SELECT id FROM picnic_trips WHERE id = $1', [id]);
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const extras = await fetchTripExtras(pool, id);
+        return res.status(200).json(extras);
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/messages$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const tripRes = await pool.query('SELECT id FROM picnic_trips WHERE id = $1', [id]);
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const body = await readJsonBody(req);
+        const messageText = String(body.body || '').trim().slice(0, 500);
+        const authorName = String(body.authorName || 'Trip Admin').trim().slice(0, 120) || 'Trip Admin';
+        if (!messageText) {
+          throw new HttpError(400, 'Message cannot be empty');
+        }
+        const msgRes = await pool.query(
+          `INSERT INTO trip_messages (trip_id, author_name, author_role, body, created_at)
+           VALUES ($1, $2, 'admin', $3, NOW())
+           RETURNING *`,
+          [id, authorName, messageText]
+        );
+        return res.status(200).json(toMessageView(msgRes.rows[0]));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/messages\/([^/]+)(?:\/delete)?$/);
+      if ((req.method === 'DELETE' || req.method === 'POST') && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const msgId = parseTripId(match[2]);
+        const delRes = await pool.query(
+          'DELETE FROM trip_messages WHERE id = $1 AND trip_id = $2 RETURNING id',
+          [msgId, id]
+        );
+        if (delRes.rowCount === 0) {
+          throw new HttpError(404, 'Message not found');
+        }
+        return res.status(200).json({ ok: true, id: msgId });
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/attendance$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const tripRes = await pool.query('SELECT id FROM picnic_trips WHERE id = $1', [id]);
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const body = await readJsonBody(req);
+        const studentName = String(body.studentName || '').trim().slice(0, 120);
+        const pickupPoint = String(body.pickupPoint || '').trim().slice(0, 160);
+        const status = body.status === 'BOARDED' ? 'BOARDED' : 'WAITING';
+        if (!studentName || !pickupPoint) {
+          throw new HttpError(400, 'Passenger name and pickup point are required');
+        }
+        const attRes = await pool.query(
+          `INSERT INTO trip_attendance (trip_id, student_name, pickup_point, status, boarded_at, created_at)
+           VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'BOARDED' THEN NOW() ELSE NULL END, NOW())
+           RETURNING *`,
+          [id, studentName, pickupPoint, status]
+        );
+        return res.status(200).json(toAttendanceView(attRes.rows[0]));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/attendance\/([^/]+)\/toggle$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const attId = parseTripId(match[2]);
+        const attRes = await pool.query(
+          `UPDATE trip_attendance
+           SET status = CASE WHEN status = 'BOARDED' THEN 'WAITING' ELSE 'BOARDED' END,
+               boarded_at = CASE WHEN status = 'BOARDED' THEN NULL ELSE NOW() END
+           WHERE id = $1 AND trip_id = $2
+           RETURNING *`,
+          [attId, id]
+        );
+        if (attRes.rowCount === 0) {
+          throw new HttpError(404, 'Attendance record not found');
+        }
+        return res.status(200).json(toAttendanceView(attRes.rows[0]));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/attendance\/([^/]+)(?:\/delete)?$/);
+      if ((req.method === 'DELETE' || req.method === 'POST') && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const attId = parseTripId(match[2]);
+        const delRes = await pool.query(
+          'DELETE FROM trip_attendance WHERE id = $1 AND trip_id = $2 RETURNING id',
+          [attId, id]
+        );
+        if (delRes.rowCount === 0) {
+          throw new HttpError(404, 'Attendance record not found');
+        }
+        return res.status(200).json({ ok: true, id: attId });
+      }
+
       match = route.match(/^admin\/trips\/([^/]+)\/location$/);
       if (req.method === 'POST' && match) {
         checkAdmin(req);
@@ -408,24 +585,29 @@ export function createHandler(deps = {}) {
         return res.status(200).json(toTripView(result.rows[0], false));
       }
 
+      match = route.match(/^public\/trips\/([^/]+)\/messages$/);
+      if (req.method === 'POST' && match) {
+        const token = decodeURIComponent(match[1]);
+        const trip = await resolvePublicTrip(pool, token);
+        const body = await readJsonBody(req);
+        const authorName = String(body.authorName || '').trim().slice(0, 120);
+        const messageText = String(body.body || '').trim().slice(0, 500);
+        if (!authorName || !messageText) {
+          throw new HttpError(400, 'Name and comment are required');
+        }
+        const msgRes = await pool.query(
+          `INSERT INTO trip_messages (trip_id, author_name, author_role, body, created_at)
+           VALUES ($1, $2, 'participant', $3, NOW())
+           RETURNING *`,
+          [trip.id, authorName, messageText]
+        );
+        return res.status(200).json(toMessageView(msgRes.rows[0]));
+      }
+
       match = route.match(/^public\/trips\/([^/]+)\/live$/);
       if (req.method === 'GET' && match) {
         const token = decodeURIComponent(match[1]);
-        const tripRes = token === 'active'
-          ? await pool.query(
-              `SELECT * FROM picnic_trips
-               WHERE status = 'LIVE'
-               ORDER BY started_at DESC NULLS LAST, id DESC
-               LIMIT 1`
-            )
-          : await pool.query(
-              'SELECT * FROM picnic_trips WHERE public_token = $1',
-              [token]
-            );
-        if (tripRes.rowCount === 0) {
-          throw new HttpError(404, token === 'active' ? 'No active live trip' : 'Trip not found');
-        }
-        const trip = tripRes.rows[0];
+        const trip = await resolvePublicTrip(pool, token);
         const rawViewerId = (url.searchParams.get('viewerId') || '').trim().slice(0, 64);
         const rawViewerName = (url.searchParams.get('viewerName') || '').trim().slice(0, 120);
         if (rawViewerId && rawViewerName) {
@@ -438,24 +620,29 @@ export function createHandler(deps = {}) {
           );
         }
 
-        const trailRes = await pool.query(
-          `SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
-           FROM (
-             SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
-             FROM trip_locations
-             WHERE trip_id = $1
-             ORDER BY recorded_at DESC, id DESC
-             LIMIT 200
-           ) recent
-           ORDER BY recorded_at ASC, id ASC`,
-          [trip.id]
-        );
+        const [trailRes, extras] = await Promise.all([
+          pool.query(
+            `SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
+             FROM (
+               SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
+               FROM trip_locations
+               WHERE trip_id = $1
+               ORDER BY recorded_at DESC, id DESC
+               LIMIT 200
+             ) recent
+             ORDER BY recorded_at ASC, id ASC`,
+            [trip.id]
+          ),
+          fetchTripExtras(pool, trip.id),
+        ]);
         const trail = trailRes.rows.map(toLocationView);
         const location = trail.length ? trail[trail.length - 1] : null;
         return res.status(200).json({
           trip: toTripView(trip, false),
           location,
           trail,
+          messages: extras.messages,
+          attendance: extras.attendance,
         });
       }
 

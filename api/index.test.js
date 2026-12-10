@@ -6,8 +6,12 @@ function makeFakePool() {
   const trips = [];
   const locations = [];
   const viewers = [];
+  const messages = [];
+  const attendance = [];
   let tripSeq = 1;
   let locSeq = 1;
+  let msgSeq = 1;
+  let attSeq = 1;
 
   return {
     async query(sql, params = []) {
@@ -64,6 +68,61 @@ function makeFakePool() {
       if (normalized.startsWith('SELECT viewer_id, name, last_seen_at FROM trip_viewers')) {
         const rows = viewers.filter((v) => v.trip_id === params[0]).reverse();
         return { rows, rowCount: rows.length };
+      }
+      if (normalized.startsWith('INSERT INTO trip_messages')) {
+        const [trip_id, author_name, body] = params;
+        const author_role = normalized.includes("'admin'") ? 'admin' : 'participant';
+        const row = {
+          id: msgSeq++,
+          trip_id,
+          author_name,
+          author_role,
+          body,
+          created_at: new Date().toISOString(),
+        };
+        messages.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('SELECT id, trip_id, author_name, author_role, body, created_at FROM (')) {
+        const rows = messages.filter((m) => m.trip_id === params[0]).slice(-50);
+        return { rows, rowCount: rows.length };
+      }
+      if (normalized.startsWith('DELETE FROM trip_messages')) {
+        const idx = messages.findIndex((m) => m.id === params[0] && m.trip_id === params[1]);
+        if (idx === -1) return { rows: [], rowCount: 0 };
+        const [removed] = messages.splice(idx, 1);
+        return { rows: [{ id: removed.id }], rowCount: 1 };
+      }
+      if (normalized.startsWith('INSERT INTO trip_attendance')) {
+        const [trip_id, student_name, pickup_point, status] = params;
+        const row = {
+          id: attSeq++,
+          trip_id,
+          student_name,
+          pickup_point,
+          status,
+          boarded_at: status === 'BOARDED' ? new Date().toISOString() : null,
+          created_at: new Date().toISOString(),
+        };
+        attendance.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('SELECT id, trip_id, student_name, pickup_point, status, boarded_at, created_at FROM trip_attendance')) {
+        const rows = attendance.filter((a) => a.trip_id === params[0]);
+        return { rows, rowCount: rows.length };
+      }
+      if (normalized.startsWith('UPDATE trip_attendance SET status =')) {
+        const row = attendance.find((a) => a.id === params[0] && a.trip_id === params[1]);
+        if (!row) return { rows: [], rowCount: 0 };
+        row.status = row.status === 'BOARDED' ? 'WAITING' : 'BOARDED';
+        row.boarded_at = row.status === 'BOARDED' ? new Date().toISOString() : null;
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('DELETE FROM trip_attendance')) {
+        const idx = attendance.findIndex((a) => a.id === params[0] && a.trip_id === params[1]);
+        if (idx === -1) return { rows: [], rowCount: 0 };
+        const [removed] = attendance.splice(idx, 1);
+        return { rows: [{ id: removed.id }], rowCount: 1 };
       }
       if (normalized.startsWith('INSERT INTO trip_locations')) {
         const [trip_id, latitude, longitude, speed_kph] = params;
@@ -395,6 +454,57 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(viewersAfterPreview.status, 200);
   assert.ok(viewersAfterPreview.data.viewers.some((v) => v.name === 'Sneha'));
+
+  // 9h. Admin messages, visitor comments, and boarding attendance (including Pipili flyover)
+  const adminMsg = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/messages`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { body: 'Picking up 2 students near Pipili flyover' },
+  });
+  assert.equal(adminMsg.status, 200);
+  assert.equal(adminMsg.data.authorRole, 'admin');
+
+  const visitorComment = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=public/trips/${publicToken}/messages`,
+    body: { authorName: 'Rahul M', body: 'We are waiting at Pipili flyover!' },
+  });
+  assert.equal(visitorComment.status, 200);
+  assert.equal(visitorComment.data.authorRole, 'participant');
+
+  const att1 = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/attendance`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { studentName: 'Aarav', pickupPoint: 'ULC Campus', status: 'BOARDED' },
+  });
+  assert.equal(att1.status, 200);
+  assert.equal(att1.data.status, 'BOARDED');
+
+  const att2 = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/attendance`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { studentName: 'Kiran', pickupPoint: 'Pipili Flyover', status: 'WAITING' },
+  });
+  assert.equal(att2.status, 200);
+  assert.equal(att2.data.status, 'WAITING');
+
+  const toggledAtt2 = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/attendance/${att2.data.id}/toggle`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(toggledAtt2.status, 200);
+  assert.equal(toggledAtt2.data.status, 'BOARDED');
+
+  const liveExtras = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live`,
+  });
+  assert.equal(liveExtras.status, 200);
+  assert.equal(liveExtras.data.messages.length, 2);
+  assert.equal(liveExtras.data.attendance.length, 2);
 
   // 10. Stop trip
   const stopped = await invoke(handler, {
