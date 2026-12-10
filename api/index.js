@@ -331,6 +331,12 @@ export function createHandler(deps = {}) {
         if (result.rowCount === 0) {
           throw new HttpError(404, 'Trip not found');
         }
+        await pool.query(
+          `UPDATE picnic_trips
+           SET status = 'COMPLETED', stopped_at = NOW()
+           WHERE status = 'LIVE' AND id <> $1`,
+          [id]
+        );
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 
@@ -625,7 +631,7 @@ export function createHandler(deps = {}) {
           );
         }
 
-        const [trailRes, extras] = await Promise.all([
+        const [trailRes, extras, newerLiveRes] = await Promise.all([
           pool.query(
             `SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
              FROM (
@@ -639,6 +645,12 @@ export function createHandler(deps = {}) {
             [trip.id]
           ),
           fetchTripExtras(pool, trip.id),
+          trip.status !== 'LIVE'
+            ? pool.query(
+                `SELECT id FROM picnic_trips WHERE status = 'LIVE' AND id <> $1 LIMIT 1`,
+                [trip.id]
+              )
+            : Promise.resolve({ rowCount: 0 }),
         ]);
         const trail = trailRes.rows.map(toLocationView);
         const location = trail.length ? trail[trail.length - 1] : null;
@@ -648,6 +660,7 @@ export function createHandler(deps = {}) {
           trail,
           messages: extras.messages,
           attendance: extras.attendance,
+          newerLiveAvailable: newerLiveRes.rowCount > 0,
         });
       }
 

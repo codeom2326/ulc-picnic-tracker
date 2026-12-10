@@ -42,6 +42,17 @@ function makeFakePool() {
         trip.started_at = new Date().toISOString();
         return { rows: [trip], rowCount: 1 };
       }
+      if (normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED', stopped_at = NOW() WHERE status = 'LIVE' AND id <> $1")) {
+        let count = 0;
+        for (const t of trips) {
+          if (t.status === 'LIVE' && t.id !== params[0]) {
+            t.status = 'COMPLETED';
+            t.stopped_at = new Date().toISOString();
+            count++;
+          }
+        }
+        return { rows: [], rowCount: count };
+      }
       if (normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED'")) {
         const trip = trips.find((t) => t.id === params[0]);
         if (!trip) return { rows: [], rowCount: 0 };
@@ -136,6 +147,10 @@ function makeFakePool() {
         };
         locations.push(row);
         return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith("SELECT id FROM picnic_trips WHERE status = 'LIVE' AND id <> $1")) {
+        const found = trips.find((t) => t.status === 'LIVE' && t.id !== params[0]);
+        return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
       }
       if (normalized.startsWith("SELECT * FROM picnic_trips WHERE status = 'LIVE'")) {
         const liveTrips = trips.filter((t) => t.status === 'LIVE');
@@ -378,6 +393,21 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(secondFix.status, 200);
   assert.ok(secondFix.data.speedKph > 35 && secondFix.data.speedKph < 45);
   pool.query = origQuery;
+
+  // Starting sId completed trip id and signals newerLiveAvailable on old token
+  const oldTripLive = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live`,
+  });
+  assert.equal(oldTripLive.status, 200);
+  assert.equal(oldTripLive.data.trip.status, 'COMPLETED');
+  assert.equal(oldTripLive.data.newerLiveAvailable, true);
+
+  // Re-activate trip id for remaining assertions
+  await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/start`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
 
   // 9e. Traccar Client v9+ JSON payload (coords.speed in m/s -> km/h)
   const traccarV9 = await invoke(handler, {

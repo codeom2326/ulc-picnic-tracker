@@ -199,6 +199,8 @@ export default function App() {
   const [attNameDraft, setAttNameDraft] = useState('')
   const [attStopDraft, setAttStopDraft] = useState('Pipili Flyover')
   const [attStatusDraft, setAttStatusDraft] = useState('WAITING')
+  const [overrideToken, setOverrideToken] = useState(null)
+  const [newerLiveAvailable, setNewerLiveAvailable] = useState(false)
 
   const watchRef = useRef(null)
   const heartbeatRef = useRef(null)
@@ -426,7 +428,10 @@ export default function App() {
     setError('')
   }
 
-  const activeToken = token || (mode === 'participant' ? trip?.publicToken || 'active' : null)
+  const activeToken =
+    overrideToken ||
+    token ||
+    (mode === 'participant' ? (trip?.status === 'LIVE' ? trip.publicToken : 'active') : null)
   const requiresViewerName = Boolean(token || mode === 'participant')
 
   useEffect(() => {
@@ -438,7 +443,7 @@ export default function App() {
     let currentIntervalMs = 2000
 
     function applyLocation(locData, trailData) {
-      if (Array.isArray(trailData) && trailData.length) {
+      if (Array.isArray(trailData)) {
         setTrail(trailData.map((pt) => [pt.latitude, pt.longitude]))
       } else if (locData) {
         const pt = [locData.latitude, locData.longitude]
@@ -470,12 +475,14 @@ export default function App() {
         let tripData
         let locData
         let trailData = null
+        let hasNewerLive = false
 
         if (liveRes.ok) {
           const data = await liveRes.json()
           tripData = data.trip
           locData = data.location
           trailData = data.trail
+          hasNewerLive = Boolean(data.newerLiveAvailable)
           if (Array.isArray(data.messages)) setMessages(data.messages)
           if (Array.isArray(data.attendance)) setAttendance(data.attendance)
         } else if (liveRes.status === 404 && activeToken !== 'active') {
@@ -491,6 +498,7 @@ export default function App() {
           if (active) {
             setPreviewTrip(null)
             setPreviewUnavailable(true)
+            setNewerLiveAvailable(false)
             setError('')
           }
           return null
@@ -499,17 +507,18 @@ export default function App() {
         }
 
         if (!active) return null
-        if (token) {
+        if (token && !overrideToken) {
           setTrip(tripData)
         } else {
           setPreviewTrip(tripData)
           setPreviewUnavailable(false)
         }
+        setNewerLiveAvailable(hasNewerLive)
         setStatus(tripData.status)
         applyLocation(locData, trailData)
         setError('')
 
-        const desiredMs = tripData.status === 'LIVE' ? 2000 : 8000
+        const desiredMs = tripData.status === 'LIVE' ? 2000 : 3000
         if (desiredMs !== currentIntervalMs) {
           currentIntervalMs = desiredMs
           if (pollTimer) clearInterval(pollTimer)
@@ -552,9 +561,11 @@ export default function App() {
         clientRef.current = c
       }
 
-      currentIntervalMs = tripData?.status === 'LIVE' ? 2000 : 5000
+      currentIntervalMs = tripData?.status === 'LIVE' ? 2000 : 3000
       pollTimer = setInterval(fetchLatest, currentIntervalMs)
       document.addEventListener('visibilitychange', handleVisibility)
+      window.addEventListener('focus', handleVisibility)
+      window.addEventListener('pageshow', handleVisibility)
     }
 
     init()
@@ -562,10 +573,12 @@ export default function App() {
       active = false
       refreshParticipantRef.current = null
       document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('focus', handleVisibility)
+      window.removeEventListener('pageshow', handleVisibility)
       if (pollTimer) clearInterval(pollTimer)
       clientRef.current?.deactivate()
     }
-  }, [activeToken, requiresViewerName, token, viewerId, viewerName])
+  }, [activeToken, overrideToken, requiresViewerName, token, viewerId, viewerName])
 
   // Verify any saved session admin key against the backend before unlocking
   useEffect(() => {
@@ -590,23 +603,33 @@ export default function App() {
     }
   }, [token, adminUnlocked, adminKey])
 
-  // Auto-restore active LIVE trip for Admin if sessionStorage was empty
+  // Sync Admin control room with the backend's active LIVE trip (across devices/reloads)
   useEffect(() => {
-    if (token || mode !== 'admin' || !adminUnlocked || trip || !adminKey) return
+    if (token || mode !== 'admin' || !adminUnlocked || !adminKey || isSharing) return
     let active = true
-    fetch(`${API}/api/admin/trips/active`, {
-      headers: { 'X-Admin-Key': adminKey },
-      cache: 'no-store',
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((t) => {
-        if (active && t) saveTripState(t)
-      })
-      .catch(() => {})
+    async function syncActiveAdminTrip() {
+      if (document.visibilityState === 'hidden') return
+      try {
+        const res = await fetch(`${API}/api/admin/trips/active`, {
+          headers: { 'X-Admin-Key': adminKey },
+          cache: 'no-store',
+        })
+        if (!res.ok || !active) return
+        const activeTrip = await res.json()
+        if (active && activeTrip && (!trip || trip.id !== activeTrip.id || trip.status !== activeTrip.status)) {
+          saveTripState(activeTrip)
+        }
+      } catch {
+        // Ignore transient sync errors
+      }
+    }
+    syncActiveAdminTrip()
+    const id = setInterval(syncActiveAdminTrip, 5000)
     return () => {
       active = false
+      clearInterval(id)
     }
-  }, [token, mode, adminUnlocked, trip, adminKey])
+  }, [token, mode, adminUnlocked, trip?.id, trip?.status, adminKey, isSharing])
 
   // Poll viewers, messages, comments, and boarding attendance for Admin control room
   useEffect(() => {
@@ -663,7 +686,7 @@ export default function App() {
 
   // Sync incoming background-app (Traccar/OwnTracks) locations on the Admin map too
   useEffect(() => {
-    if (token || !trip?.publicToken || status !== 'LIVE' || isSharing) return
+    if (token || mode !== 'admin' || !adminUnlocked || !trip?.publicToken || isSharing) return
     let active = true
     async function pollAdminLive() {
       if (document.visibilityState === 'hidden') return
@@ -674,7 +697,10 @@ export default function App() {
         if (!res.ok || !active) return
         const data = await res.json()
         if (!active) return
-        if (Array.isArray(data.trail) && data.trail.length) {
+        if (data.trip?.status && data.trip.status !== status) {
+          setStatus(data.trip.status)
+        }
+        if (Array.isArray(data.trail)) {
           setTrail(data.trail.map((pt) => [pt.latitude, pt.longitude]))
         }
         if (data.location) {
@@ -683,7 +709,7 @@ export default function App() {
           if (data.location.recordedAt) {
             setLastUpdated(data.location.recordedAt)
             setGpsStatus(
-              `Background GPS received at ${new Date(data.location.recordedAt).toLocaleTimeString()}`
+              `Live GPS synced at ${new Date(data.location.recordedAt).toLocaleTimeString()}`
             )
           }
         }
@@ -697,7 +723,7 @@ export default function App() {
       active = false
       clearInterval(id)
     }
-  }, [token, trip?.publicToken, status, isSharing])
+  }, [token, mode, adminUnlocked, trip?.publicToken, status, isSharing])
 
   useEffect(
     () => () => {
@@ -712,7 +738,7 @@ export default function App() {
   const bgUrl = trip && adminKey
     ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey)}`
     : ''
-  const displayTrip = token ? trip : mode === 'participant' ? previewTrip || trip : trip
+  const displayTrip = overrideToken ? previewTrip : token ? trip : mode === 'participant' ? previewTrip || trip : trip
   const destCoords = JAHANIA_COORDS
   const destLabel = displayTrip?.destination || 'Jahania'
   const center = position || DEFAULT_CENTER
@@ -991,6 +1017,8 @@ export default function App() {
             messages={messages}
             attendance={attendance}
             onPostComment={postParticipantComment}
+            newerLiveAvailable={newerLiveAvailable}
+            onSwitchToActive={() => setOverrideToken('active')}
           />
         )
       ) : mode === 'admin' ? (
@@ -1237,6 +1265,8 @@ export default function App() {
             messages={messages}
             attendance={attendance}
             onPostComment={postParticipantComment}
+            newerLiveAvailable={newerLiveAvailable}
+            onSwitchToActive={() => setOverrideToken('active')}
           />
         )}
       <footer>
@@ -1306,6 +1336,8 @@ function ParticipantPanel({
   messages,
   attendance,
   onPostComment,
+  newerLiveAvailable,
+  onSwitchToActive,
 }) {
   const [commentDraft, setCommentDraft] = useState('')
 
@@ -1322,6 +1354,16 @@ function ParticipantPanel({
       <p className="route-line">
         {trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}
       </p>
+      {newerLiveAvailable && onSwitchToActive && (
+        <div className="trip" style={{ marginTop: 10 }}>
+          <b>A newer live trip is running!</b>
+          <div className="actions">
+            <button type="button" className="primary-maroon mini-btn" onClick={onSwitchToActive}>
+              Switch to Live Bus
+            </button>
+          </div>
+        </div>
+      )}
       <div className="telemetry">
         <Status status={status} />
         {isPreview && <span className="pill">Participant Preview</span>}
