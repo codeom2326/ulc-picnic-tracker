@@ -263,6 +263,39 @@ export function createHandler(deps = {}) {
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 
+      match = route.match(/^admin\/trips\/([^/]+)\/viewers$/);
+      if (req.method === 'GET' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const tripRes = await pool.query('SELECT id FROM picnic_trips WHERE id = $1', [id]);
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const viewersRes = await pool.query(
+          `SELECT viewer_id, name, last_seen_at
+           FROM trip_viewers
+           WHERE trip_id = $1
+           ORDER BY last_seen_at DESC
+           LIMIT 200`,
+          [id]
+        );
+        const now = Date.now();
+        const viewers = viewersRes.rows.map((v) => {
+          const ageMs = now - new Date(v.last_seen_at).getTime();
+          return {
+            viewerId: v.viewer_id,
+            name: v.name,
+            lastSeenAt: v.last_seen_at,
+            active: ageMs <= 30000,
+          };
+        });
+        return res.status(200).json({
+          total: viewers.length,
+          activeCount: viewers.filter((v) => v.active).length,
+          viewers,
+        });
+      }
+
       match = route.match(/^admin\/trips\/([^/]+)\/location$/);
       if (req.method === 'POST' && match) {
         checkAdmin(req);
@@ -372,6 +405,18 @@ export function createHandler(deps = {}) {
           throw new HttpError(404, 'Trip not found');
         }
         const trip = tripRes.rows[0];
+        const rawViewerId = (url.searchParams.get('viewerId') || '').trim().slice(0, 64);
+        const rawViewerName = (url.searchParams.get('viewerName') || '').trim().slice(0, 120);
+        if (rawViewerId && rawViewerName) {
+          await pool.query(
+            `INSERT INTO trip_viewers (trip_id, viewer_id, name, last_seen_at)
+             VALUES ($1, $2, $3, NOW())
+             ON CONFLICT (trip_id, viewer_id)
+             DO UPDATE SET name = EXCLUDED.name, last_seen_at = NOW()`,
+            [trip.id, rawViewerId, rawViewerName]
+          );
+        }
+
         const trailRes = await pool.query(
           `SELECT id, trip_id, latitude, longitude, speed_kph, recorded_at
            FROM (

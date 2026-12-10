@@ -5,6 +5,7 @@ import { createHandler } from './index.js';
 function makeFakePool() {
   const trips = [];
   const locations = [];
+  const viewers = [];
   let tripSeq = 1;
   let locSeq = 1;
 
@@ -44,9 +45,25 @@ function makeFakePool() {
         trip.stopped_at = new Date().toISOString();
         return { rows: [trip], rowCount: 1 };
       }
-      if (normalized === 'SELECT id, status FROM picnic_trips WHERE id = $1') {
+      if (normalized === 'SELECT id, status FROM picnic_trips WHERE id = $1' || normalized === 'SELECT id FROM picnic_trips WHERE id = $1') {
         const trip = trips.find((t) => t.id === params[0]);
         return { rows: trip ? [trip] : [], rowCount: trip ? 1 : 0 };
+      }
+      if (normalized.startsWith('INSERT INTO trip_viewers')) {
+        const [trip_id, viewer_id, name] = params;
+        const existing = viewers.find((v) => v.trip_id === trip_id && v.viewer_id === viewer_id);
+        if (existing) {
+          existing.name = name;
+          existing.last_seen_at = new Date().toISOString();
+          return { rows: [existing], rowCount: 1 };
+        }
+        const row = { trip_id, viewer_id, name, last_seen_at: new Date().toISOString() };
+        viewers.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('SELECT viewer_id, name, last_seen_at FROM trip_viewers')) {
+        const rows = viewers.filter((v) => v.trip_id === params[0]).reverse();
+        return { rows, rowCount: rows.length };
       }
       if (normalized.startsWith('INSERT INTO trip_locations')) {
         const [trip_id, latitude, longitude, speed_kph] = params;
@@ -318,6 +335,32 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(traccarV9.data.ok, true);
   assert.equal(traccarV9.data.location.latitude, 20.315);
   assert.equal(traccarV9.data.location.speedKph, 45);
+
+  // 9f. Participant viewer presence tracking & admin viewers list
+  const unauthViewers = await invoke(handler, {
+    url: `/api/index.js?route=admin/trips/${id}/viewers`,
+  });
+  assert.equal(unauthViewers.status, 401);
+
+  await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live&viewerId=v1&viewerName=Rahul`,
+  });
+  await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live&viewerId=v2&viewerName=Priya`,
+  });
+  await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live&viewerId=v1&viewerName=Rahul%20M`,
+  });
+
+  const viewersRes = await invoke(handler, {
+    url: `/api/index.js?route=admin/trips/${id}/viewers`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(viewersRes.status, 200);
+  assert.equal(viewersRes.data.total, 2);
+  assert.equal(viewersRes.data.activeCount, 2);
+  assert.equal(viewersRes.data.viewers[0].name, 'Priya');
+  assert.equal(viewersRes.data.viewers[1].name, 'Rahul M');
 
   // 10. Stop trip
   const stopped = await invoke(handler, {

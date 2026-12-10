@@ -83,6 +83,20 @@ export async function ensureSchema(dbPool = getPool()) {
         CREATE INDEX IF NOT EXISTS idx_trip_recorded
         ON trip_locations (trip_id, recorded_at);
       `);
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS trip_viewers (
+          id BIGSERIAL PRIMARY KEY,
+          trip_id BIGINT NOT NULL REFERENCES picnic_trips(id) ON DELETE CASCADE,
+          viewer_id VARCHAR(64) NOT NULL,
+          name VARCHAR(120) NOT NULL,
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE (trip_id, viewer_id)
+        );
+      `);
+      await dbPool.query(`
+        CREATE INDEX IF NOT EXISTS idx_trip_viewers_seen
+        ON trip_viewers (trip_id, last_seen_at DESC);
+      `);
     })().catch((err) => {
       schemaReadyPromise = null;
       throw err;

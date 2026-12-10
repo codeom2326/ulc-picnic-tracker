@@ -9,8 +9,34 @@ const API = (
 const ENABLE_WS = import.meta.env.VITE_ENABLE_WS === 'true'
 const ENV_ADMIN_KEY = import.meta.env.VITE_ADMIN_KEY || ''
 const TRIP_STORAGE_KEY = 'ulc_active_trip'
+const VIEWER_ID_KEY = 'ulc_viewer_id'
+const VIEWER_NAME_KEY = 'ulc_viewer_name'
 const JAHANIA_COORDS = [19.9794, 86.2693]
 const DEFAULT_CENTER = [20.2961, 85.8245]
+
+function getOrCreateViewerId() {
+  try {
+    let id = localStorage.getItem(VIEWER_ID_KEY)
+    if (!id) {
+      id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : 'v_' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+      localStorage.setItem(VIEWER_ID_KEY, id)
+    }
+    return id
+  } catch {
+    return 'v_' + Math.random().toString(36).slice(2)
+  }
+}
+
+function getSavedViewerName() {
+  try {
+    return localStorage.getItem(VIEWER_NAME_KEY) || ''
+  } catch {
+    return ''
+  }
+}
 
 const destinationIcon = L.divIcon({
   className: 'dest-marker-wrap',
@@ -148,6 +174,10 @@ export default function App() {
   const [copied, setCopied] = useState(false)
   const [copiedBg, setCopiedBg] = useState(false)
   const [bgApp, setBgApp] = useState('traccar')
+  const [viewerId] = useState(() => getOrCreateViewerId())
+  const [viewerName, setViewerName] = useState(() => getSavedViewerName())
+  const [viewerDraft, setViewerDraft] = useState(() => getSavedViewerName())
+  const [viewersInfo, setViewersInfo] = useState({ total: 0, activeCount: 0, viewers: [] })
 
   const watchRef = useRef(null)
   const heartbeatRef = useRef(null)
@@ -376,7 +406,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!token) return
+    if (!token || !viewerName) return
     let active = true
     let inFlight = false
     let pollTimer = null
@@ -405,7 +435,8 @@ export default function App() {
       inFlight = true
       try {
         const encoded = encodeURIComponent(token)
-        const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live`, {
+        const viewerQuery = `viewerId=${encodeURIComponent(viewerId)}&viewerName=${encodeURIComponent(viewerName)}`
+        const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live?${viewerQuery}`, {
           cache: 'no-store',
         })
 
@@ -493,7 +524,38 @@ export default function App() {
       if (pollTimer) clearInterval(pollTimer)
       clientRef.current?.deactivate()
     }
-  }, [token])
+  }, [token, viewerId, viewerName])
+
+  // Poll participants watching this trip for the Admin control room
+  useEffect(() => {
+    if (token || !trip?.id || !adminKey) {
+      setViewersInfo({ total: 0, activeCount: 0, viewers: [] })
+      return
+    }
+    let active = true
+    async function pollViewers() {
+      if (document.visibilityState === 'hidden') return
+      try {
+        const res = await fetch(`${API}/api/admin/trips/${trip.id}/viewers`, {
+          headers: { 'X-Admin-Key': adminKey },
+          cache: 'no-store',
+        })
+        if (!res.ok || !active) return
+        const data = await res.json()
+        if (active && Array.isArray(data.viewers)) {
+          setViewersInfo(data)
+        }
+      } catch {
+        // Ignore transient viewer polling errors
+      }
+    }
+    pollViewers()
+    const id = setInterval(pollViewers, 3000)
+    return () => {
+      active = false
+      clearInterval(id)
+    }
+  }, [token, trip?.id, adminKey])
 
   useEffect(() => {
     if (token || !trip?.id || !isSharing) return
@@ -655,6 +717,39 @@ export default function App() {
       )}
       {error && <div className="error">{error}</div>}
       {token ? (
+        !viewerName ? (
+          <section className="panel">
+            <h1>Join Live Bus Tracking</h1>
+            <p className="muted">
+              Enter your name so the picnic admin knows who is tracking the bus.
+            </p>
+            <form
+              className="inline-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const cleaned = viewerDraft.trim()
+                if (!cleaned) return
+                try {
+                  localStorage.setItem(VIEWER_NAME_KEY, cleaned)
+                } catch {}
+                setViewerName(cleaned)
+              }}
+            >
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="Your full name (e.g., Rahul · 1st Year)"
+                value={viewerDraft}
+                onChange={(e) => setViewerDraft(e.target.value)}
+                required
+                autoFocus
+              />
+              <button type="submit" className="primary-maroon">
+                View Live Location
+              </button>
+            </form>
+          </section>
+        ) : (
         <section className="panel">
           <h1>{trip?.title || "1st Year Advocates' Picnic 2026"}</h1>
           <p className="route-line">
@@ -662,6 +757,19 @@ export default function App() {
           </p>
           <div className="telemetry">
             <Status status={status} />
+            <span className="pill">
+              Viewing as: {viewerName}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setViewerDraft(viewerName)
+                  setViewerName('')
+                }}
+              >
+                Change
+              </button>
+            </span>
             {status === 'LIVE' && (
               <span className="pill">
                 {stale ? 'Signal delayed' : 'Auto-updating every 2s'}
@@ -729,6 +837,7 @@ export default function App() {
             Keep this page open for live updates. Location may be delayed by network or phone settings.
           </p>
         </section>
+        )
       ) : mode === 'admin' ? (
         <section className="panel">
           <h1>Admin control room</h1>
@@ -805,6 +914,27 @@ export default function App() {
                   <small>Send this link to picnic participants.</small>
                 </div>
               )}
+              <div className="share">
+                <b>
+                  Participants watching ({viewersInfo.activeCount} online · {viewersInfo.total}{' '}
+                  total)
+                </b>
+                {viewersInfo.viewers.length === 0 ? (
+                  <small>No participants have opened the tracking link yet.</small>
+                ) : (
+                  <div className="viewer-list">
+                    {viewersInfo.viewers.map((v) => (
+                      <span className="viewer-chip" key={v.viewerId}>
+                        <span className={'viewer-dot' + (v.active ? ' online' : '')} />
+                        <span>{v.name}</span>
+                        <small>
+                          {v.active ? 'Online' : formatAgo(v.lastSeenAt, nowMs)}
+                        </small>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
               {bgUrl && (
                 <div className="share">
                   <b>Track with phone locked (Background GPS app)</b>
