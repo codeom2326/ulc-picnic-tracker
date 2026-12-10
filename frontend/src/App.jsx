@@ -201,6 +201,7 @@ function formatAgo(isoTime, nowMs) {
 export default function App() {
   const token = location.pathname.startsWith('/track/') ? location.pathname.split('/')[2] : null
   const [mode, setMode] = useState(token ? 'participant' : 'admin')
+  const [tokenTab, setTokenTab] = useState('live')
   const [adminKey, setAdminKey] = useState(
     () => ENV_ADMIN_KEY || sessionStorage.getItem('ulc_admin_key') || ''
   )
@@ -1014,7 +1015,28 @@ export default function App() {
           </div>
           <div className="gingham-strip" />
         </header>
-      {!token && (
+      {token ? (
+        <nav>
+          <button
+            className={tokenTab === 'live' ? 'active' : ''}
+            onClick={() => {
+              setTokenTab('live')
+              setError('')
+            }}
+          >
+            Live Bus
+          </button>
+          <button
+            className={tokenTab === 'expenses' ? 'active' : ''}
+            onClick={() => {
+              setTokenTab('expenses')
+              setError('')
+            }}
+          >
+            Collection &amp; Expenses
+          </button>
+        </nav>
+      ) : (
         <nav>
           <button
             className={mode === 'admin' ? 'active' : ''}
@@ -1034,11 +1056,22 @@ export default function App() {
           >
             Participant preview
           </button>
+          <button
+            className={mode === 'expenses' ? 'active' : ''}
+            onClick={() => {
+              setMode('expenses')
+              setError('')
+            }}
+          >
+            Collection &amp; Expenses
+          </button>
         </nav>
       )}
       {error && <div className="error">{error}</div>}
       {token ? (
-        !viewerName ? (
+        tokenTab === 'expenses' ? (
+          <CollectionExpensesPanel />
+        ) : !viewerName ? (
           <ViewerNamePrompt
             viewerDraft={viewerDraft}
             onChangeDraft={setViewerDraft}
@@ -1075,6 +1108,8 @@ export default function App() {
             onSwitchToActive={() => setOverrideToken('active')}
           />
         )
+      ) : mode === 'expenses' ? (
+        <CollectionExpensesPanel />
       ) : mode === 'admin' ? (
         !adminUnlocked ? (
           <section className="panel">
@@ -1609,18 +1644,6 @@ function AttendanceBoard({
         Member Display &amp; Boarding Board ({attendance.length} members · {boardedCount}{' '}
         boarded · {waitingCount} to board)
       </b>
-      <div className="finance-grid" aria-label="Picnic collection and expenses summary">
-        <div className="stat-card">
-          <span className="stat-label">Total Collection</span>
-          <span className="stat-value">{PICNIC_FUND_SUMMARY.totalCollection}</span>
-          <span className="stat-sub">{PICNIC_MEMBERS.length} picnic members</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Expenses Till Now</span>
-          <span className="stat-value">{PICNIC_FUND_SUMMARY.expensesTillNow}</span>
-          <span className="stat-sub">{PICNIC_FUND_SUMMARY.expensesDetail}</span>
-        </div>
-      </div>
       {stopSummary.size > 0 && (
         <div className="telemetry">
           {Array.from(stopSummary.entries()).map(([stop, counts]) => (
@@ -1713,6 +1736,50 @@ function AttendanceBoard({
         </div>
       )}
     </div>
+  )
+}
+
+function CollectionExpensesPanel() {
+  return (
+    <section className="panel">
+      <h1>Collection &amp; Expenses</h1>
+      <p className="muted">1st Year Advocates&apos; Picnic 2026 · Jahania, Astarang</p>
+      <div className="finance-grid" aria-label="Picnic collection and expenses summary">
+        <div className="stat-card">
+          <span className="stat-label">Total Collection</span>
+          <span className="stat-value">{PICNIC_FUND_SUMMARY.totalCollection}</span>
+          <span className="stat-sub">{PICNIC_MEMBERS.length} picnic members</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Expenses Till Now</span>
+          <span className="stat-value">{PICNIC_FUND_SUMMARY.expensesTillNow}</span>
+          <span className="stat-sub">{PICNIC_FUND_SUMMARY.expensesDetail}</span>
+        </div>
+      </div>
+      <div className="share">
+        <b>Summary Breakdown</b>
+        <div className="attendance-list">
+          <div className="att-row">
+            <div className="att-info">
+              <b>Total Collection ({PICNIC_MEMBERS.length} members)</b>
+              <small>Picnic fund collected</small>
+            </div>
+            <div className="att-actions">
+              <span className="att-badge boarded">{PICNIC_FUND_SUMMARY.totalCollection} · Collected</span>
+            </div>
+          </div>
+          <div className="att-row">
+            <div className="att-info">
+              <b>{PICNIC_FUND_SUMMARY.expensesDetail}</b>
+              <small>Expenses till now</small>
+            </div>
+            <div className="att-actions">
+              <span className="att-badge waiting">{PICNIC_FUND_SUMMARY.expensesTillNow} · Paid</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   )
 }
 
