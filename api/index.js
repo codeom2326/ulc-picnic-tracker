@@ -13,7 +13,7 @@ class HttpError extends Error {
 }
 
 function getExpectedAdminKey() {
-  return process.env.ADMIN_KEY || 'change-this-admin-key';
+  return process.env.ADMIN_KEY || 'krish2026';
 }
 
 function checkAdmin(req) {

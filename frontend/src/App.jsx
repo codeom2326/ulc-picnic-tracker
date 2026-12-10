@@ -275,7 +275,7 @@ export default function App() {
               <input
                 id="admin-key-input"
                 type="password"
-                placeholder="Enter ADMIN_KEY (default: change-this-admin-key)"
+                placeholder="Enter admin key"
                 value={adminKey}
                 onChange={(e) => updateAdminKey(e.target.value)}
               />
