@@ -5,11 +5,10 @@
   --maroon-dark: #540b19;
   --gold: #d4a23a;
   --gold-bright: #f5c542;
-  --cream: #fffdf8;
-  --parchment: #f8f1e4;
+  --cream: rgba(255, 252, 245, 0.88);
   --ink: #172033;
-  --muted: #5d6475;
-  --border: #e5d8bf;
+  --muted: #4b5565;
+  --border: rgba(212, 162, 58, 0.45);
 }
 
 * {
@@ -19,87 +18,104 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(circle at top right, rgba(245, 197, 66, 0.22), transparent 45%),
-    linear-gradient(180deg, #fdf8ee 0%, #f4ebd8 100%);
+  background-color: #1b283d;
   color: var(--ink);
   font-family: 'Inter', system-ui, -apple-system, Arial, sans-serif;
 }
 
+.page-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(15, 35, 66, 0.42) 0%,
+      rgba(253, 248, 238, 0.56) 45%,
+      rgba(244, 235, 216, 0.72) 100%
+    ),
+    url('/ulc-picnic-banner.jpg');
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  transform: scale(1.02);
+  pointer-events: none;
+}
+
 main {
-  max-width: 1000px;
+  position: relative;
+  max-width: 980px;
   margin: auto;
   padding: 20px;
 }
 
 .hero {
-  background: var(--navy);
+  background: rgba(15, 35, 66, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-radius: 20px;
   overflow: hidden;
   border: 2px solid var(--gold);
-  box-shadow: 0 14px 36px rgba(15, 35, 66, 0.18);
-}
-
-.hero-img {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 360px;
-  object-fit: cover;
-  object-position: center;
+  box-shadow: 0 14px 36px rgba(9, 23, 46, 0.28);
 }
 
 .gingham-strip {
-  height: 10px;
+  height: 9px;
   background-color: #ffffff;
   background-image:
-    linear-gradient(90deg, rgba(166, 28, 43, 0.72) 50%, transparent 50%),
-    linear-gradient(rgba(166, 28, 43, 0.72) 50%, transparent 50%);
+    linear-gradient(90deg, rgba(166, 28, 43, 0.78) 50%, transparent 50%),
+    linear-gradient(rgba(166, 28, 43, 0.78) 50%, transparent 50%);
   background-size: 16px 16px;
-  border-top: 1px solid rgba(212, 162, 58, 0.6);
-  border-bottom: 1px solid rgba(212, 162, 58, 0.6);
+  border-bottom: 1px solid rgba(212, 162, 58, 0.65);
 }
 
 .hero-bar {
-  background: linear-gradient(135deg, var(--navy-deep) 0%, var(--navy) 65%, #19345f 100%);
   color: #ffffff;
-  padding: 14px 22px;
+  padding: 16px 22px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .hero-title {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+}
+
+.eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #f6d57a;
 }
 
 .brand {
   font-family: 'Playfair Display', Georgia, serif;
-  font-size: 21px;
+  font-size: 24px;
   font-weight: 800;
   letter-spacing: 0.3px;
   color: #fff8e7;
 }
 
 .sub {
-  color: #f6d57a;
+  color: #e6ecf5;
   font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
+  font-weight: 500;
 }
 
 .route-badge {
-  background: rgba(245, 197, 66, 0.16);
-  border: 1px solid rgba(245, 197, 66, 0.55);
-  color: #ffe8a3;
-  padding: 7px 14px;
+  background: linear-gradient(135deg, rgba(110, 17, 35, 0.92) 0%, rgba(139, 23, 45, 0.92) 100%);
+  border: 1px solid var(--gold);
+  color: #fff5d6;
+  padding: 8px 15px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 700;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 
 nav {
@@ -122,7 +138,7 @@ button {
 
 button:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(15, 35, 66, 0.18);
+  box-shadow: 0 4px 12px rgba(15, 35, 66, 0.2);
 }
 
 button.primary-maroon {
@@ -135,24 +151,26 @@ button:disabled {
 }
 
 button.secondary {
-  background: #efe6d4;
+  background: rgba(246, 236, 218, 0.92);
   color: var(--navy);
-  border: 1px solid #dccba9;
+  border: 1px solid #d9c59d;
 }
 
 button.active {
   background: linear-gradient(135deg, var(--maroon) 0%, var(--maroon-dark) 100%);
   color: #fff8e7;
-  box-shadow: 0 4px 12px rgba(110, 17, 35, 0.25);
+  box-shadow: 0 4px 12px rgba(110, 17, 35, 0.28);
 }
 
 .panel {
   background: var(--cream);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1.5px solid var(--border);
   border-radius: 18px;
   padding: 24px;
-  margin-top: 18px;
-  box-shadow: 0 10px 28px rgba(15, 35, 66, 0.08);
+  margin-top: 16px;
+  box-shadow: 0 12px 32px rgba(15, 35, 66, 0.14);
 }
 
 .panel h1 {
@@ -178,7 +196,7 @@ button.active {
 .trip {
   display: grid;
   gap: 8px;
-  background: linear-gradient(135deg, #fbf5e8 0%, #f6ecda 100%);
+  background: rgba(251, 245, 232, 0.9);
   border: 1px solid var(--border);
   border-left: 5px solid var(--maroon);
   padding: 16px;
@@ -237,8 +255,8 @@ button.active {
 
 .pill {
   display: inline-block;
-  background: #f5eddc;
-  border: 1px solid #e3d3b1;
+  background: rgba(245, 237, 220, 0.92);
+  border: 1px solid #dfceaa;
   color: var(--navy);
   padding: 5px 11px;
   border-radius: 20px;
@@ -272,7 +290,7 @@ button.active {
   padding: 11px 13px;
   border: 1.5px solid #d9c8a5;
   border-radius: 10px;
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.96);
   color: var(--ink);
   font-size: 14px;
 }
@@ -286,7 +304,7 @@ button.active {
   gap: 10px;
   margin: 18px 0;
   padding: 16px;
-  background: #fbf6eb;
+  background: rgba(251, 246, 235, 0.88);
   border: 1.5px solid var(--border);
   border-radius: 14px;
 }
@@ -307,7 +325,7 @@ button.active {
   border-radius: 14px;
   overflow: hidden;
   border: 2px solid var(--gold);
-  box-shadow: 0 6px 18px rgba(15, 35, 66, 0.1);
+  box-shadow: 0 6px 18px rgba(15, 35, 66, 0.14);
 }
 
 .map .leaflet-container {
@@ -319,7 +337,7 @@ button.active {
   margin-top: 14px;
   padding: 12px 15px;
   border-radius: 12px;
-  background: #fbf5e8;
+  background: rgba(251, 245, 232, 0.92);
   border: 1px solid var(--border);
   color: var(--navy);
   font-size: 13px;
@@ -327,7 +345,7 @@ button.active {
 }
 
 .error {
-  background: #fff1f2;
+  background: rgba(255, 241, 242, 0.95);
   color: #9f1239;
   border: 1px solid #fecdd3;
   padding: 12px 14px;
@@ -340,10 +358,19 @@ button.active {
 
 footer {
   text-align: center;
-  color: #6b5f49;
+  color: #fff8e7;
+  text-shadow: 0 1px 4px rgba(9, 23, 46, 0.75);
+  background: rgba(15, 35, 66, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(212, 162, 58, 0.45);
+  border-radius: 999px;
+  margin: 20px auto 26px;
+  width: fit-content;
+  max-width: 100%;
   font-size: 12px;
   font-weight: 600;
-  padding: 24px 10px 30px;
+  padding: 9px 18px;
 }
 
 @media (max-width: 600px) {
@@ -352,11 +379,11 @@ footer {
   }
 
   .hero-bar {
-    padding: 12px 14px;
+    padding: 13px 15px;
   }
 
   .brand {
-    font-size: 17px;
+    font-size: 19px;
   }
 
   .panel {

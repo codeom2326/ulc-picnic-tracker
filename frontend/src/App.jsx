@@ -501,22 +501,20 @@ export default function App() {
   }
 
   return (
-    <main>
-      <header className="hero">
-        <img
-          className="hero-img"
-          src="/ulc-picnic-banner.jpg"
-          alt="Utkal University — University Law College 1st Year Advocates' Picnic 2026"
-        />
-        <div className="gingham-strip" />
-        <div className="hero-bar">
-          <div className="hero-title">
-            <div className="brand">⚖️ 1st Year Advocates&apos; Picnic 2026</div>
-            <div className="sub">Utkal University · University Law College · Live Bus Tracker</div>
+    <>
+      <div className="page-bg" aria-hidden="true" />
+      <main>
+        <header className="hero">
+          <div className="hero-bar">
+            <div className="hero-title">
+              <div className="eyebrow">Utkal University · University Law College</div>
+              <div className="brand">⚖️ 1st Year Advocates&apos; Picnic 2026</div>
+              <div className="sub">Live Bus Tracking · Stay connected with the convoy</div>
+            </div>
+            <span className="route-badge">ULC → Jahania</span>
           </div>
-          <span className="route-badge">ULC → Jahania</span>
-        </div>
-      </header>
+          <div className="gingham-strip" />
+        </header>
       {!token && (
         <nav>
           <button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>
@@ -704,7 +702,8 @@ export default function App() {
       <footer>
         ⚖️ Utkal University · University Law College · 1st Year Advocates&apos; Picnic 2026
       </footer>
-    </main>
+      </main>
+    </>
   )
 }
 
