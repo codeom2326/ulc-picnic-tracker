@@ -240,7 +240,7 @@ export default function App() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          title: 'ULC Picnic 2026',
+          title: "1st Year Advocates' Picnic 2026",
           origin: 'University Law College, Bhubaneswar',
           destination: 'Jahania',
         }),
@@ -502,9 +502,20 @@ export default function App() {
 
   return (
     <main>
-      <header>
-        <div className="brand">⚖️ ULC PICNIC 2026</div>
-        <div className="sub">University Law College · Live Bus Tracking</div>
+      <header className="hero">
+        <img
+          className="hero-img"
+          src="/ulc-picnic-banner.jpg"
+          alt="Utkal University — University Law College 1st Year Advocates' Picnic 2026"
+        />
+        <div className="gingham-strip" />
+        <div className="hero-bar">
+          <div className="hero-title">
+            <div className="brand">⚖️ 1st Year Advocates&apos; Picnic 2026</div>
+            <div className="sub">Utkal University · University Law College · Live Bus Tracker</div>
+          </div>
+          <span className="route-badge">ULC → Jahania</span>
+        </div>
       </header>
       {!token && (
         <nav>
@@ -522,8 +533,10 @@ export default function App() {
       {error && <div className="error">{error}</div>}
       {token ? (
         <section className="panel">
-          <h1>{trip?.title || 'Picnic Bus Tracking'}</h1>
-          <p>{trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}</p>
+          <h1>{trip?.title || "1st Year Advocates' Picnic 2026"}</h1>
+          <p className="route-line">
+            {trip ? `${trip.origin} → ${trip.destination}` : 'Loading trip details…'}
+          </p>
           <div className="telemetry">
             <Status status={status} />
             {status === 'LIVE' && (
@@ -555,7 +568,7 @@ export default function App() {
             </button>
           </div>
           <Map position={position} center={center} trail={trail} follow={followBus} />
-          <p className="muted">
+          <div className="coords-card">
             {position
               ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
                   lastUpdated ? ` · ${new Date(lastUpdated).toLocaleTimeString()}` : ''
@@ -563,7 +576,7 @@ export default function App() {
               : status === 'LIVE'
                 ? 'Trip is LIVE — waiting for the admin device to send its first GPS coordinate…'
                 : 'Waiting for the bus GPS location…'}
-          </p>
+          </div>
           <p className="muted">
             Keep this page open for live updates. Location may be delayed by network or phone settings.
           </p>
@@ -585,7 +598,7 @@ export default function App() {
             </div>
           )}
           {!trip ? (
-            <button disabled={busy} onClick={createTrip}>
+            <button className="primary-maroon" disabled={busy} onClick={createTrip}>
               {busy ? 'Creating…' : 'Create ULC → Jahania trip'}
             </button>
           ) : (
@@ -604,7 +617,11 @@ export default function App() {
                 </div>
               </div>
               <div className="actions">
-                <button disabled={status === 'LIVE'} onClick={() => startTrip(true)}>
+                <button
+                  className="primary-maroon"
+                  disabled={status === 'LIVE'}
+                  onClick={() => startTrip(true)}
+                >
                   Start GPS tracking
                 </button>
                 {status !== 'LIVE' && (
@@ -665,23 +682,28 @@ export default function App() {
                 </div>
               )}
               <Map position={position} center={center} trail={trail} follow={true} />
-              <p className="muted">
+              <div className="coords-card">
                 {position
                   ? `Your GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
                       gpsStatus ? ` · ${gpsStatus}` : ''
                     }`
                   : gpsStatus || 'GPS location will appear after tracking starts.'}
-              </p>
+              </div>
             </>
           )}
         </section>
       ) : (
         <section className="panel">
           <h1>Participant view preview</h1>
-          <p>After creating a trip, open its participant link on another device.</p>
+          <p className="muted">
+            After creating a trip in the Admin tab, open its participant link on another device to
+            see the live Advocates&apos; Picnic 2026 map, route trail, and speed updates.
+          </p>
         </section>
       )}
-      <footer>ULC Picnic · Live location is shared by the authorized trip admin.</footer>
+      <footer>
+        ⚖️ Utkal University · University Law College · 1st Year Advocates&apos; Picnic 2026
+      </footer>
     </main>
   )
 }
@@ -713,7 +735,7 @@ function Map({ position, center, trail, follow }) {
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         {trail && trail.length > 1 && (
-          <Polyline positions={trail} pathOptions={{ color: '#173e70', weight: 4, opacity: 0.75 }} />
+          <Polyline positions={trail} pathOptions={{ color: '#6e1123', weight: 4, opacity: 0.85 }} />
         )}
         {position && (
           <Marker position={position} icon={busIcon}>
