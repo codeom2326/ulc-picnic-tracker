@@ -42,10 +42,14 @@ function makeFakePool() {
         trip.started_at = new Date().toISOString();
         return { rows: [trip], rowCount: 1 };
       }
-      if (normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED', stopped_at = NOW() WHERE status = 'LIVE' AND id <> $1")) {
+      if (
+        normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED', stopped_at = NOW() WHERE status = 'LIVE' AND id <> $1") ||
+        normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED', stopped_at = NOW() WHERE status = 'LIVE' AND id < $1")
+      ) {
+        const isLt = normalized.includes('id < $1');
         let count = 0;
         for (const t of trips) {
-          if (t.status === 'LIVE' && t.id !== params[0]) {
+          if (t.status === 'LIVE' && (isLt ? t.id < params[0] : t.id !== params[0])) {
             t.status = 'COMPLETED';
             t.stopped_at = new Date().toISOString();
             count++;

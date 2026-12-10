@@ -616,7 +616,11 @@ export default function App() {
         })
         if (!res.ok || !active) return
         const activeTrip = await res.json()
-        if (active && activeTrip && (!trip || trip.id !== activeTrip.id || trip.status !== activeTrip.status)) {
+        if (
+          active &&
+          activeTrip &&
+          (!trip || activeTrip.id > trip.id || (trip.id === activeTrip.id && trip.status !== activeTrip.status))
+        ) {
           saveTripState(activeTrip)
         }
       } catch {
@@ -666,11 +670,18 @@ export default function App() {
     }
     pollAdminExtras()
     const id = setInterval(pollAdminExtras, 3000)
+    const onWake = () => {
+      if (document.visibilityState === 'visible') pollAdminExtras()
+    }
+    document.addEventListener('visibilitychange', onWake)
+    window.addEventListener('focus', onWake)
     return () => {
       active = false
       clearInterval(id)
+      document.removeEventListener('visibilitychange', onWake)
+      window.removeEventListener('focus', onWake)
     }
-  }, [token, trip?.id, adminKey])
+  }, [token, mode, adminUnlocked, trip?.id, adminKey])
 
   useEffect(() => {
     if (token || !trip?.id || !isSharing) return

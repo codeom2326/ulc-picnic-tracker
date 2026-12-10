@@ -354,6 +354,12 @@ export function createHandler(deps = {}) {
         if (result.rowCount === 0) {
           throw new HttpError(404, 'Trip not found');
         }
+        await pool.query(
+          `UPDATE picnic_trips
+           SET status = 'COMPLETED', stopped_at = NOW()
+           WHERE status = 'LIVE' AND id < $1`,
+          [id]
+        );
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 
@@ -380,7 +386,7 @@ export function createHandler(deps = {}) {
             viewerId: v.viewer_id,
             name: v.name,
             lastSeenAt: v.last_seen_at,
-            active: ageMs <= 30000,
+            active: ageMs <= 45000,
           };
         });
         return res.status(200).json({
