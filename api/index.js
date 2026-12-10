@@ -16,9 +16,7 @@ function getExpectedAdminKey() {
   return process.env.ADMIN_KEY || 'krish2026';
 }
 
-function checkAdmin(req) {
-  const provided = req.headers['x-admin-key'];
-  const key = Array.isArray(provided) ? provided[0] : provided;
+function verifyAdminKey(key) {
   if (!key) {
     throw new HttpError(401, 'Invalid admin key');
   }
@@ -27,6 +25,12 @@ function checkAdmin(req) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     throw new HttpError(401, 'Invalid admin key');
   }
+}
+
+function checkAdmin(req, fallbackKey) {
+  const provided = req.headers['x-admin-key'] || fallbackKey;
+  const key = Array.isArray(provided) ? provided[0] : provided;
+  verifyAdminKey(key);
 }
 
 function generatePublicToken() {
@@ -45,9 +49,17 @@ function setCorsHeaders(req, res) {
 async function readJsonBody(req) {
   if (req.body !== undefined) {
     if (typeof req.body === 'string') {
-      return req.body.trim() ? JSON.parse(req.body) : {};
+      const trimmed = req.body.trim();
+      if (!trimmed) return {};
+      if (req.headers['content-type']?.includes('application/x-www-form-urlencoded')) {
+        return Object.fromEntries(new URLSearchParams(trimmed));
+      }
+      return JSON.parse(trimmed);
     }
     return req.body ?? {};
+  }
+  if (typeof req[Symbol.asyncIterator] !== 'function') {
+    return {};
   }
   const chunks = [];
   for await (const chunk of req) {
@@ -55,11 +67,43 @@ async function readJsonBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
+  if (req.headers['content-type']?.includes('application/x-www-form-urlencoded')) {
+    return Object.fromEntries(new URLSearchParams(raw));
+  }
   try {
     return JSON.parse(raw);
   } catch {
     throw new HttpError(400, 'Invalid JSON body');
   }
+}
+
+async function saveTripLocation(pool, id, lat, lon, speedKph) {
+  if (
+    !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+    !Number.isFinite(lon) || lon < -180 || lon > 180 ||
+    (speedKph !== null && !Number.isFinite(speedKph))
+  ) {
+    throw new HttpError(400, 'Invalid coordinates');
+  }
+
+  const tripRes = await pool.query(
+    'SELECT id, status FROM picnic_trips WHERE id = $1',
+    [id]
+  );
+  if (tripRes.rowCount === 0) {
+    throw new HttpError(404, 'Trip not found');
+  }
+  if (tripRes.rows[0].status !== 'LIVE') {
+    throw new HttpError(409, 'Trip is not live');
+  }
+
+  const locRes = await pool.query(
+    `INSERT INTO trip_locations (trip_id, latitude, longitude, speed_kph, recorded_at)
+     VALUES ($1, $2, $3, $4, NOW())
+     RETURNING *`,
+    [id, lat, lon, speedKph]
+  );
+  return toLocationView(locRes.rows[0]);
 }
 
 function toTripView(row, includeToken = true) {
@@ -184,33 +228,58 @@ export function createHandler(deps = {}) {
         const lat = Number(body.latitude);
         const lon = Number(body.longitude);
         const speedKph = body.speedKph == null ? null : Number(body.speedKph);
+        const loc = await saveTripLocation(pool, id, lat, lon, speedKph);
+        return res.status(200).json(loc);
+      }
 
-        if (
-          !Number.isFinite(lat) || lat < -90 || lat > 90 ||
-          !Number.isFinite(lon) || lon < -180 || lon > 180 ||
-          (speedKph !== null && !Number.isFinite(speedKph))
-        ) {
-          throw new HttpError(400, 'Invalid coordinates');
-        }
+      // Traccar Client / OsmAnd / GPSLogger background endpoint (works with locked phone)
+      match = route.match(/^bg\/traccar\/([^/]+)(?:\/([^/]+))?$/);
+      if ((req.method === 'GET' || req.method === 'POST') && match) {
+        const id = parseTripId(match[1]);
+        const pathKey = match[2] ? decodeURIComponent(match[2]) : null;
+        checkAdmin(req, pathKey || url.searchParams.get('key'));
 
-        const tripRes = await pool.query(
-          'SELECT id, status FROM picnic_trips WHERE id = $1',
-          [id]
-        );
-        if (tripRes.rowCount === 0) {
-          throw new HttpError(404, 'Trip not found');
-        }
-        if (tripRes.rows[0].status !== 'LIVE') {
-          throw new HttpError(409, 'Trip is not live');
-        }
+        const qLat = url.searchParams.get('lat') ?? url.searchParams.get('latitude');
+        const qLon = url.searchParams.get('lon') ?? url.searchParams.get('lng') ?? url.searchParams.get('longitude');
+        const body = req.method === 'POST' && (qLat == null || qLon == null)
+          ? await readJsonBody(req)
+          : {};
+        const rawLat = qLat ?? body.lat ?? body.latitude;
+        const rawLon = qLon ?? body.lon ?? body.lng ?? body.longitude;
+        const rawSpeedKph = url.searchParams.get('speedKph') ?? body.speedKph;
+        const rawSpeedKnots = url.searchParams.get('speed') ?? body.speed;
 
-        const locRes = await pool.query(
-          `INSERT INTO trip_locations (trip_id, latitude, longitude, speed_kph, recorded_at)
-           VALUES ($1, $2, $3, $4, NOW())
-           RETURNING *`,
-          [id, lat, lon, speedKph]
-        );
-        return res.status(200).json(toLocationView(locRes.rows[0]));
+        if (rawLat == null || rawLon == null) {
+          throw new HttpError(400, 'Missing lat or lon');
+        }
+        const speedKph =
+          rawSpeedKph != null && rawSpeedKph !== ''
+            ? Number(rawSpeedKph)
+            : rawSpeedKnots != null && rawSpeedKnots !== ''
+              ? Number(rawSpeedKnots) * 1.852
+              : null;
+
+        const loc = await saveTripLocation(pool, id, Number(rawLat), Number(rawLon), speedKph);
+        return res.status(200).json({ ok: true, location: loc });
+      }
+
+      // OwnTracks HTTP mode background endpoint (works with locked phone)
+      match = route.match(/^bg\/owntracks\/([^/]+)(?:\/([^/]+))?$/);
+      if (req.method === 'POST' && match) {
+        const id = parseTripId(match[1]);
+        const pathKey = match[2] ? decodeURIComponent(match[2]) : null;
+        checkAdmin(req, pathKey || url.searchParams.get('key'));
+
+        const body = await readJsonBody(req);
+        if (body._type && body._type !== 'location') {
+          return res.status(200).json([]);
+        }
+        if (body.lat == null || body.lon == null) {
+          throw new HttpError(400, 'Missing lat or lon');
+        }
+        const speedKph = body.vel == null ? null : Number(body.vel);
+        await saveTripLocation(pool, id, Number(body.lat), Number(body.lon), speedKph);
+        return res.status(200).json([]);
       }
 
       match = route.match(/^public\/trips\/([^/]+)$/);

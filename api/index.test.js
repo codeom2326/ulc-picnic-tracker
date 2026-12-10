@@ -213,6 +213,46 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(live.data.trail[0].latitude, 20.2961);
   assert.equal(live.data.trail[1].latitude, 20.301);
 
+  // 9c. Traccar Client GET/POST & OwnTracks HTTP mode background updates
+  const badBg = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=bg/traccar/${id}/wrong-key&lat=20.305&lon=85.835`,
+  });
+  assert.equal(badBg.status, 401);
+
+  const traccarRes = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=bg/traccar/${id}/test-secret&id=bus1&lat=20.305&lon=85.835&speed=20`,
+  });
+  assert.equal(traccarRes.status, 200);
+  assert.equal(traccarRes.data.ok, true);
+  assert.equal(traccarRes.data.location.latitude, 20.305);
+  assert.ok(Math.abs(traccarRes.data.location.speedKph - 37.04) < 0.01);
+
+  const otPing = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=bg/owntracks/${id}/test-secret`,
+    body: { _type: 'transition', event: 'enter' },
+  });
+  assert.equal(otPing.status, 200);
+  assert.deepEqual(otPing.data, []);
+
+  const otLoc = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=bg/owntracks/${id}/test-secret`,
+    body: { _type: 'location', lat: 20.312, lon: 85.842, vel: 48 },
+  });
+  assert.equal(otLoc.status, 200);
+  assert.deepEqual(otLoc.data, []);
+
+  const liveAfterBg = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/live`,
+  });
+  assert.equal(liveAfterBg.status, 200);
+  assert.equal(liveAfterBg.data.location.latitude, 20.312);
+  assert.equal(liveAfterBg.data.location.speedKph, 48);
+  assert.equal(liveAfterBg.data.trail.length, 4);
+
   // 10. Stop trip
   const stopped = await invoke(handler, {
     method: 'POST',

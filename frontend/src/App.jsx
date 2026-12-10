@@ -73,6 +73,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copiedBg, setCopiedBg] = useState(false)
+  const [bgApp, setBgApp] = useState('traccar')
 
   const watchRef = useRef(null)
   const heartbeatRef = useRef(null)
@@ -255,7 +257,7 @@ export default function App() {
     }
   }
 
-  async function startTrip() {
+  async function startTrip(useBrowserGps = true) {
     if (!trip) return
     setError('')
     try {
@@ -263,7 +265,11 @@ export default function App() {
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const t = await r.json()
       saveTripState(t)
-      startGps(t.id)
+      if (useBrowserGps) {
+        startGps(t.id)
+      } else {
+        setGpsStatus('Trip is LIVE — waiting for Traccar / OwnTracks updates…')
+      }
     } catch (e) {
       setError(e.message)
     }
@@ -411,6 +417,56 @@ export default function App() {
     }
   }, [token])
 
+  useEffect(() => {
+    if (token || !trip?.id || !isSharing) return
+    function onVisible() {
+      if (document.visibilityState === 'visible') {
+        acquireWakeLock()
+        requestSingleFix(trip.id)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [token, trip?.id, isSharing])
+
+  // Sync incoming background-app (Traccar/OwnTracks) locations on the Admin map too
+  useEffect(() => {
+    if (token || !trip?.publicToken || status !== 'LIVE' || isSharing) return
+    let active = true
+    async function pollAdminLive() {
+      if (document.visibilityState === 'hidden') return
+      try {
+        const res = await fetch(`${API}/api/public/trips/${encodeURIComponent(trip.publicToken)}/live`, {
+          cache: 'no-store',
+        })
+        if (!res.ok || !active) return
+        const data = await res.json()
+        if (!active) return
+        if (Array.isArray(data.trail) && data.trail.length) {
+          setTrail(data.trail.map((pt) => [pt.latitude, pt.longitude]))
+        }
+        if (data.location) {
+          setPosition([data.location.latitude, data.location.longitude])
+          setSpeedKph(data.location.speedKph ?? null)
+          if (data.location.recordedAt) {
+            setLastUpdated(data.location.recordedAt)
+            setGpsStatus(
+              `Background GPS received at ${new Date(data.location.recordedAt).toLocaleTimeString()}`
+            )
+          }
+        }
+      } catch {
+        // Ignore transient admin preview polling errors
+      }
+    }
+    pollAdminLive()
+    const id = setInterval(pollAdminLive, 3000)
+    return () => {
+      active = false
+      clearInterval(id)
+    }
+  }, [token, trip?.publicToken, status, isSharing])
+
   useEffect(
     () => () => {
       stopWatchers()
@@ -420,6 +476,10 @@ export default function App() {
   )
 
   const shareUrl = trip ? `${location.origin}/track/${trip.publicToken}` : ''
+  const apiOrigin = API || location.origin
+  const bgUrl = trip
+    ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey || 'krish2026')}`
+    : ''
   const center = position || [20.2961, 85.8245]
   const stale =
     status === 'LIVE' &&
@@ -431,6 +491,13 @@ export default function App() {
     navigator.clipboard.writeText(shareUrl)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
+  }
+
+  function copyBgUrl() {
+    if (!bgUrl) return
+    navigator.clipboard.writeText(bgUrl)
+    setCopiedBg(true)
+    setTimeout(() => setCopiedBg(false), 2000)
   }
 
   return (
@@ -537,12 +604,17 @@ export default function App() {
                 </div>
               </div>
               <div className="actions">
-                <button disabled={status === 'LIVE'} onClick={startTrip}>
+                <button disabled={status === 'LIVE'} onClick={() => startTrip(true)}>
                   Start GPS tracking
                 </button>
+                {status !== 'LIVE' && (
+                  <button className="secondary" onClick={() => startTrip(false)}>
+                    Mark LIVE (background app)
+                  </button>
+                )}
                 {status === 'LIVE' && (
                   <button className="secondary" onClick={() => startGps(trip.id)}>
-                    {isSharing ? 'Send GPS now' : 'Resume GPS'}
+                    {isSharing ? 'Send GPS now' : 'Resume browser GPS'}
                   </button>
                 )}
                 <button className="secondary" disabled={status !== 'LIVE'} onClick={stopTrip}>
@@ -560,6 +632,36 @@ export default function App() {
                     {copied ? 'Copied!' : 'Copy link'}
                   </button>
                   <small>Send this link to picnic participants.</small>
+                </div>
+              )}
+              {bgUrl && (
+                <div className="share">
+                  <b>Track with phone locked (Background GPS app)</b>
+                  <div className="map-controls">
+                    <button
+                      type="button"
+                      className={bgApp === 'traccar' ? 'active' : 'secondary'}
+                      onClick={() => setBgApp('traccar')}
+                    >
+                      Traccar Client (iOS & Android)
+                    </button>
+                    <button
+                      type="button"
+                      className={bgApp === 'owntracks' ? 'active' : 'secondary'}
+                      onClick={() => setBgApp('owntracks')}
+                    >
+                      OwnTracks HTTP
+                    </button>
+                  </div>
+                  <input readOnly value={bgUrl} />
+                  <button type="button" className="secondary" onClick={copyBgUrl}>
+                    {copiedBg ? 'Copied URL!' : 'Copy Server URL'}
+                  </button>
+                  <small>
+                    {bgApp === 'traccar'
+                      ? '1. Tap "Mark LIVE (background app)" above. 2. Install Traccar Client, paste this Server URL, set Frequency to 5s, and turn Service Status ON. You can now lock your phone.'
+                      : '1. Tap "Mark LIVE (background app)" above. 2. In OwnTracks → Connection → Mode: HTTP, paste this URL. You can now lock your phone.'}
+                  </small>
                 </div>
               )}
               <Map position={position} center={center} trail={trail} follow={true} />
