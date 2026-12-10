@@ -1,0 +1,92 @@
+import pg from 'pg';
+
+const { Pool } = pg;
+
+let pool = null;
+let schemaReadyPromise = null;
+
+/**
+ * Resolves the PostgreSQL connection string from standard Vercel/Node env vars.
+ * @returns {string|undefined}
+ */
+export function getDatabaseUrl() {
+  return (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.DB_URL
+  );
+}
+
+/**
+ * Returns a shared PostgreSQL connection pool for serverless invocations.
+ * @returns {pg.Pool}
+ */
+export function getPool() {
+  if (pool) return pool;
+
+  const connectionString = getDatabaseUrl();
+  if (!connectionString) {
+    const err = new Error(
+      'Database connection is not configured. Set DATABASE_URL (or POSTGRES_URL) in Vercel Environment Variables.'
+    );
+    err.statusCode = 500;
+    throw err;
+  }
+
+  const isLocal =
+    connectionString.includes('localhost') ||
+    connectionString.includes('127.0.0.1');
+
+  pool = new Pool({
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 10000,
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+  });
+
+  return pool;
+}
+
+/**
+ * Ensures required PostgreSQL tables and indexes exist (idempotent per cold start).
+ * @param {pg.Pool} [dbPool]
+ */
+export async function ensureSchema(dbPool = getPool()) {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS picnic_trips (
+          id BIGSERIAL PRIMARY KEY,
+          title VARCHAR(255),
+          origin VARCHAR(255),
+          destination VARCHAR(255),
+          public_token VARCHAR(64) NOT NULL UNIQUE,
+          status VARCHAR(255) DEFAULT 'CREATED',
+          created_at TIMESTAMPTZ DEFAULT NOW(),
+          started_at TIMESTAMPTZ,
+          stopped_at TIMESTAMPTZ
+        );
+      `);
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS trip_locations (
+          id BIGSERIAL PRIMARY KEY,
+          trip_id BIGINT NOT NULL REFERENCES picnic_trips(id) ON DELETE CASCADE,
+          latitude DOUBLE PRECISION NOT NULL,
+          longitude DOUBLE PRECISION NOT NULL,
+          speed_kph DOUBLE PRECISION,
+          recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await dbPool.query(`
+        CREATE INDEX IF NOT EXISTS idx_trip_recorded
+        ON trip_locations (trip_id, recorded_at);
+      `);
+    })().catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
+  }
+  await schemaReadyPromise;
+}

@@ -1,0 +1,201 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHandler } from './index.js';
+
+function makeFakePool() {
+  const trips = [];
+  const locations = [];
+  let tripSeq = 1;
+  let locSeq = 1;
+
+  return {
+    async query(sql, params = []) {
+      const normalized = sql.replace(/\s+/g, ' ').trim();
+      if (normalized === 'SELECT 1') {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (normalized.startsWith('INSERT INTO picnic_trips')) {
+        const [title, origin, destination, public_token] = params;
+        const row = {
+          id: tripSeq++,
+          title,
+          origin,
+          destination,
+          public_token,
+          status: 'CREATED',
+          created_at: new Date().toISOString(),
+          started_at: null,
+          stopped_at: null,
+        };
+        trips.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith("UPDATE picnic_trips SET status = 'LIVE'")) {
+        const trip = trips.find((t) => t.id === params[0]);
+        if (!trip) return { rows: [], rowCount: 0 };
+        trip.status = 'LIVE';
+        trip.started_at = new Date().toISOString();
+        return { rows: [trip], rowCount: 1 };
+      }
+      if (normalized.startsWith("UPDATE picnic_trips SET status = 'COMPLETED'")) {
+        const trip = trips.find((t) => t.id === params[0]);
+        if (!trip) return { rows: [], rowCount: 0 };
+        trip.status = 'COMPLETED';
+        trip.stopped_at = new Date().toISOString();
+        return { rows: [trip], rowCount: 1 };
+      }
+      if (normalized === 'SELECT id, status FROM picnic_trips WHERE id = $1') {
+        const trip = trips.find((t) => t.id === params[0]);
+        return { rows: trip ? [trip] : [], rowCount: trip ? 1 : 0 };
+      }
+      if (normalized.startsWith('INSERT INTO trip_locations')) {
+        const [trip_id, latitude, longitude, speed_kph] = params;
+        const row = {
+          id: locSeq++,
+          trip_id,
+          latitude,
+          longitude,
+          speed_kph,
+          recorded_at: new Date().toISOString(),
+        };
+        locations.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized === 'SELECT * FROM picnic_trips WHERE public_token = $1') {
+        const trip = trips.find((t) => t.public_token === params[0]);
+        return { rows: trip ? [trip] : [], rowCount: trip ? 1 : 0 };
+      }
+      if (normalized === 'SELECT id FROM picnic_trips WHERE public_token = $1') {
+        const trip = trips.find((t) => t.public_token === params[0]);
+        return { rows: trip ? [{ id: trip.id }] : [], rowCount: trip ? 1 : 0 };
+      }
+      if (normalized.startsWith('SELECT * FROM trip_locations WHERE trip_id = $1')) {
+        const tripLocs = locations.filter((l) => l.trip_id === params[0]);
+        const latest = tripLocs[tripLocs.length - 1];
+        return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
+      }
+      throw new Error(`Unexpected SQL in mock: ${normalized}`);
+    },
+  };
+}
+
+async function invoke(handler, { method = 'GET', url, headers = {}, body } = {}) {
+  let statusCode = 200;
+  let payload;
+  const outHeaders = {};
+  const req = { method, url, headers, body };
+  const res = {
+    setHeader(k, v) {
+      outHeaders[k.toLowerCase()] = v;
+    },
+    status(code) {
+      statusCode = code;
+      return this;
+    },
+    json(data) {
+      payload = data;
+      return this;
+    },
+    end() {
+      return this;
+    },
+  };
+  await handler(req, res);
+  return { status: statusCode, headers: outHeaders, data: payload };
+}
+
+test('full trip lifecycle via Vercel API handler', async () => {
+  process.env.ADMIN_KEY = 'test-secret';
+  const pool = makeFakePool();
+  const handler = createHandler({
+    getPool: () => pool,
+    ensureSchema: async () => {},
+  });
+
+  // 1. Health check
+  const health = await invoke(handler, { url: '/api/index.js?route=health' });
+  assert.equal(health.status, 200);
+  assert.equal(health.data.ok, true);
+
+  // 2. Unauthorized create rejected
+  const unauth = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/trips',
+    body: {},
+  });
+  assert.equal(unauth.status, 401);
+
+  // 3. Create trip
+  const created = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/trips',
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { title: 'Test Picnic', origin: 'ULC', destination: 'Jahania' },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.data.status, 'CREATED');
+  assert.ok(created.data.publicToken);
+
+  const { id, publicToken } = created.data;
+
+  // 4. Location upload before start returns 409
+  const preStartLoc = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 20.2961, longitude: 85.8245 },
+  });
+  assert.equal(preStartLoc.status, 409);
+
+  // 5. Start trip
+  const started = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/start`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(started.status, 200);
+  assert.equal(started.data.status, 'LIVE');
+
+  // 6. Upload invalid coordinates returns 400
+  const badLoc = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 120, longitude: 85 },
+  });
+  assert.equal(badLoc.status, 400);
+
+  // 7. Upload valid location
+  const okLoc = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/location`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { latitude: 20.2961, longitude: 85.8245, speedKph: 42.5 },
+  });
+  assert.equal(okLoc.status, 200);
+  assert.equal(okLoc.data.latitude, 20.2961);
+
+  // 8. Public trip endpoint omits publicToken
+  const pubTrip = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}`,
+  });
+  assert.equal(pubTrip.status, 200);
+  assert.equal(pubTrip.data.publicToken, undefined);
+  assert.equal(pubTrip.data.status, 'LIVE');
+
+  // 9. Public location returns latest coordinates
+  const pubLoc = await invoke(handler, {
+    url: `/api/index.js?route=public/trips/${publicToken}/location`,
+  });
+  assert.equal(pubLoc.status, 200);
+  assert.equal(pubLoc.data.longitude, 85.8245);
+
+  // 10. Stop trip
+  const stopped = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/stop`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.data.status, 'COMPLETED');
+});

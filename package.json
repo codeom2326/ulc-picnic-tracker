@@ -1,0 +1,13 @@
+{
+  "name": "ulc-picnic-tracker-vercel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm --prefix frontend install && npm --prefix frontend run build",
+    "test:api": "node --test api/index.test.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}

@@ -1,0 +1,257 @@
+import crypto from 'node:crypto';
+import { ensureSchema, getPool } from './_lib/db.js';
+
+const DEFAULT_TITLE = 'ULC Picnic 2026';
+const DEFAULT_ORIGIN = 'University Law College, Bhubaneswar';
+const DEFAULT_DESTINATION = 'Jahania';
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function getExpectedAdminKey() {
+  return process.env.ADMIN_KEY || 'change-this-admin-key';
+}
+
+function checkAdmin(req) {
+  const provided = req.headers['x-admin-key'];
+  const key = Array.isArray(provided) ? provided[0] : provided;
+  if (!key) {
+    throw new HttpError(401, 'Invalid admin key');
+  }
+  const a = Buffer.from(key, 'utf8');
+  const b = Buffer.from(getExpectedAdminKey(), 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new HttpError(401, 'Invalid admin key');
+  }
+}
+
+function generatePublicToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+function setCorsHeaders(req, res) {
+  const allowedOrigin = process.env.FRONTEND_ORIGIN || req.headers.origin || '*';
+  res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Key');
+}
+
+async function readJsonBody(req) {
+  if (req.body !== undefined) {
+    if (typeof req.body === 'string') {
+      return req.body.trim() ? JSON.parse(req.body) : {};
+    }
+    return req.body ?? {};
+  }
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+function toTripView(row, includeToken = true) {
+  const view = {
+    id: Number(row.id),
+    title: row.title,
+    origin: row.origin,
+    destination: row.destination,
+    status: row.status,
+  };
+  if (includeToken) {
+    view.publicToken = row.public_token;
+  }
+  view.createdAt = row.created_at;
+  return view;
+}
+
+function toLocationView(row) {
+  return {
+    id: Number(row.id),
+    tripId: Number(row.trip_id),
+    latitude: Number(row.latitude),
+    longitude: Number(row.longitude),
+    speedKph: row.speed_kph == null ? null : Number(row.speed_kph),
+    recordedAt: row.recorded_at,
+  };
+}
+
+function parseTripId(rawId) {
+  if (!/^\d+$/.test(rawId)) {
+    throw new HttpError(400, 'Invalid trip id');
+  }
+  return Number(rawId);
+}
+
+/**
+ * Creates a request handler bound to the provided database dependencies (injectable for tests).
+ */
+export function createHandler(deps = {}) {
+  const resolvePool = deps.getPool || getPool;
+  const initSchema = deps.ensureSchema || ensureSchema;
+
+  return async function handler(req, res) {
+    setCorsHeaders(req, res);
+
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const routeParam = url.searchParams.get('route');
+      const route = (routeParam != null ? routeParam : url.pathname.replace(/^\/api\/?/, ''))
+        .replace(/^\/+|\/+$/g, '');
+
+      const pool = resolvePool();
+      await initSchema(pool);
+
+      if (req.method === 'GET' && route === 'health') {
+        await pool.query('SELECT 1');
+        return res.status(200).json({ ok: true, database: 'connected' });
+      }
+
+      if (req.method === 'POST' && route === 'admin/trips') {
+        checkAdmin(req);
+        const body = await readJsonBody(req);
+        const title = body.title || DEFAULT_TITLE;
+        const origin = body.origin || DEFAULT_ORIGIN;
+        const destination = body.destination || DEFAULT_DESTINATION;
+        const publicToken = generatePublicToken();
+
+        const result = await pool.query(
+          `INSERT INTO picnic_trips (title, origin, destination, public_token, status, created_at)
+           VALUES ($1, $2, $3, $4, 'CREATED', NOW())
+           RETURNING *`,
+          [title, origin, destination, publicToken]
+        );
+        return res.status(200).json(toTripView(result.rows[0], true));
+      }
+
+      let match = route.match(/^admin\/trips\/([^/]+)\/start$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const result = await pool.query(
+          `UPDATE picnic_trips
+           SET status = 'LIVE', started_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [id]
+        );
+        if (result.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        return res.status(200).json(toTripView(result.rows[0], true));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/stop$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const result = await pool.query(
+          `UPDATE picnic_trips
+           SET status = 'COMPLETED', stopped_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [id]
+        );
+        if (result.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        return res.status(200).json(toTripView(result.rows[0], true));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/location$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const body = await readJsonBody(req);
+        const lat = Number(body.latitude);
+        const lon = Number(body.longitude);
+        const speedKph = body.speedKph == null ? null : Number(body.speedKph);
+
+        if (
+          !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+          !Number.isFinite(lon) || lon < -180 || lon > 180 ||
+          (speedKph !== null && !Number.isFinite(speedKph))
+        ) {
+          throw new HttpError(400, 'Invalid coordinates');
+        }
+
+        const tripRes = await pool.query(
+          'SELECT id, status FROM picnic_trips WHERE id = $1',
+          [id]
+        );
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        if (tripRes.rows[0].status !== 'LIVE') {
+          throw new HttpError(409, 'Trip is not live');
+        }
+
+        const locRes = await pool.query(
+          `INSERT INTO trip_locations (trip_id, latitude, longitude, speed_kph, recorded_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           RETURNING *`,
+          [id, lat, lon, speedKph]
+        );
+        return res.status(200).json(toLocationView(locRes.rows[0]));
+      }
+
+      match = route.match(/^public\/trips\/([^/]+)$/);
+      if (req.method === 'GET' && match) {
+        const token = decodeURIComponent(match[1]);
+        const result = await pool.query(
+          'SELECT * FROM picnic_trips WHERE public_token = $1',
+          [token]
+        );
+        if (result.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        return res.status(200).json(toTripView(result.rows[0], false));
+      }
+
+      match = route.match(/^public\/trips\/([^/]+)\/location$/);
+      if (req.method === 'GET' && match) {
+        const token = decodeURIComponent(match[1]);
+        const tripRes = await pool.query(
+          'SELECT id FROM picnic_trips WHERE public_token = $1',
+          [token]
+        );
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const locRes = await pool.query(
+          `SELECT * FROM trip_locations
+           WHERE trip_id = $1
+           ORDER BY recorded_at DESC, id DESC
+           LIMIT 1`,
+          [tripRes.rows[0].id]
+        );
+        return res.status(200).json(locRes.rowCount ? toLocationView(locRes.rows[0]) : null);
+      }
+
+      throw new HttpError(404, 'Endpoint not found');
+    } catch (err) {
+      const status = err.status || err.statusCode || 500;
+      const message = status >= 500 && !err.statusCode
+        ? 'Internal server error'
+        : err.message;
+      return res.status(status).json({ error: message });
+    }
+  };
+}
+
+export default createHandler();
