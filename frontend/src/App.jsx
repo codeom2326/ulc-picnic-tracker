@@ -924,7 +924,6 @@ export default function App() {
             isPreview={false}
             messages={messages}
             attendance={attendance}
-            nowMs={nowMs}
             onPostComment={postParticipantComment}
           />
         )
