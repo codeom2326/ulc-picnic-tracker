@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet'
 import L from 'leaflet'
 import { Client } from '@stomp/stompjs'
@@ -10,14 +10,48 @@ const ENABLE_WS = import.meta.env.VITE_ENABLE_WS === 'true'
 const ENV_ADMIN_KEY = import.meta.env.VITE_ADMIN_KEY || ''
 const TRIP_STORAGE_KEY = 'ulc_active_trip'
 
-const busIcon = new L.Icon({
-  iconUrl: 'https://cdn.jsdelivr.net/gh/pointhi/leaflet-color-markers@master/img/marker-icon-red.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png',
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  shadowSize: [41, 41],
-})
+const BUS_SVG = `<svg viewBox="0 0 24 24" width="21" height="21" fill="none" aria-hidden="true">
+  <rect x="4" y="3" width="16" height="14" rx="3.2" fill="#f5c542" stroke="#fff8e7" stroke-width="1.2"/>
+  <rect x="6" y="5.5" width="12" height="5.5" rx="1.2" fill="#0f2342"/>
+  <circle cx="7.5" cy="14" r="1.2" fill="#6e1123"/>
+  <circle cx="16.5" cy="14" r="1.2" fill="#6e1123"/>
+  <rect x="6" y="17" width="3" height="2.4" rx="1" fill="#fff8e7"/>
+  <rect x="15" y="17" width="3" height="2.4" rx="1" fill="#fff8e7"/>
+</svg>`
+
+function computeTrailHeading(trail) {
+  if (!Array.isArray(trail) || trail.length < 2) return null
+  const curr = trail[trail.length - 1]
+  for (let i = trail.length - 2; i >= 0; i--) {
+    const prev = trail[i]
+    if (Math.hypot(curr[0] - prev[0], curr[1] - prev[1]) >= 0.0001) {
+      const toRad = (deg) => (deg * Math.PI) / 180
+      const lat1 = toRad(prev[0])
+      const lat2 = toRad(curr[0])
+      const dLon = toRad(curr[1] - prev[1])
+      const y = Math.sin(dLon) * Math.cos(lat2)
+      const x =
+        Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
+      return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
+    }
+  }
+  return null
+}
+
+function createBusNavigationIcon(isLive, headingDeg) {
+  const arrowHtml =
+    headingDeg != null
+      ? `<div class="bus-nav-arrow" style="transform:rotate(${Math.round(headingDeg)}deg)"></div>`
+      : ''
+  const haloHtml = isLive ? '<div class="bus-halo"></div>' : ''
+  return L.divIcon({
+    className: 'bus-marker-wrap',
+    iconSize: [56, 56],
+    iconAnchor: [28, 28],
+    popupAnchor: [0, -24],
+    html: `<div class="bus-marker">${haloHtml}${arrowHtml}<div class="bus-badge">${BUS_SVG}</div></div>`,
+  })
+}
 
 async function parseJsonSafe(res) {
   const text = await res.text()
@@ -564,8 +598,26 @@ export default function App() {
             >
               Refresh now
             </button>
+            {position && (
+              <a
+                className="pill"
+                href={`https://www.google.com/maps/search/?api=1&query=${position[0]},${position[1]}`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+              >
+                Open in Google Maps ↗
+              </a>
+            )}
           </div>
-          <Map position={position} center={center} trail={trail} follow={followBus} />
+          <Map
+            position={position}
+            center={center}
+            trail={trail}
+            follow={followBus}
+            isLive={status === 'LIVE'}
+            speedKph={speedKph}
+          />
           <div className="coords-card">
             {position
               ? `Latest GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
@@ -679,7 +731,14 @@ export default function App() {
                   </small>
                 </div>
               )}
-              <Map position={position} center={center} trail={trail} follow={true} />
+              <Map
+                position={position}
+                center={center}
+                trail={trail}
+                follow={true}
+                isLive={status === 'LIVE'}
+                speedKph={speedKph}
+              />
               <div className="coords-card">
                 {position
                   ? `Your GPS: ${position[0].toFixed(5)}, ${position[1].toFixed(5)}${
@@ -724,7 +783,13 @@ function RecenterMap({ center, hasPosition, follow }) {
   return null
 }
 
-function Map({ position, center, trail, follow }) {
+function Map({ position, center, trail, follow, isLive, speedKph }) {
+  const headingDeg = useMemo(() => computeTrailHeading(trail), [trail])
+  const busIcon = useMemo(
+    () => createBusNavigationIcon(isLive, headingDeg),
+    [isLive, headingDeg == null ? null : Math.round(headingDeg / 5) * 5]
+  )
+
   return (
     <div className="map">
       <MapContainer center={center} zoom={position ? 14 : 12} scrollWheelZoom>
@@ -738,7 +803,22 @@ function Map({ position, center, trail, follow }) {
         )}
         {position && (
           <Marker position={position} icon={busIcon}>
-            <Popup>ULC Picnic Bus</Popup>
+            <Popup>
+              <div>
+                <b>ULC Picnic Bus</b>
+                {speedKph != null && Number.isFinite(speedKph) && (
+                  <div>Speed: {Math.round(speedKph)} km/h</div>
+                )}
+                <a
+                  className="popup-nav"
+                  href={`https://www.google.com/maps/search/?api=1&query=${position[0]},${position[1]}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open in Google Maps ↗
+                </a>
+              </div>
+            </Popup>
           </Marker>
         )}
       </MapContainer>

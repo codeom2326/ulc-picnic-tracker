@@ -333,6 +333,86 @@ button.active {
   width: 100%;
 }
 
+.bus-marker-wrap {
+  background: transparent;
+  border: 0;
+}
+
+.bus-marker {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bus-halo {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: rgba(20, 108, 55, 0.24);
+  border: 2px solid rgba(20, 108, 55, 0.45);
+  animation: busRadar 2s ease-out infinite;
+}
+
+@keyframes busRadar {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.bus-nav-arrow {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+  transition: transform 0.35s ease;
+}
+
+.bus-nav-arrow::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-bottom: 11px solid #6e1123;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+
+.bus-badge {
+  position: relative;
+  z-index: 2;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #0f2342 0%, #19345f 100%);
+  border: 2.5px solid #f5c542;
+  box-shadow: 0 4px 12px rgba(15, 35, 66, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.popup-nav {
+  display: inline-block;
+  margin-top: 6px;
+  color: #6e1123;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.popup-nav:hover {
+  text-decoration: underline;
+}
+
 .coords-card {
   margin-top: 14px;
   padding: 12px 15px;
