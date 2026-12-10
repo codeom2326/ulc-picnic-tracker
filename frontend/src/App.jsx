@@ -408,7 +408,7 @@ export default function App() {
   }
 
   const activeToken = token || (mode === 'participant' ? trip?.publicToken || 'active' : null)
-  const requiresViewerName = Boolean(token)
+  const requiresViewerName = Boolean(token || mode === 'participant')
 
   useEffect(() => {
     if (!activeToken) return
@@ -441,10 +441,9 @@ export default function App() {
       inFlight = true
       try {
         const encoded = encodeURIComponent(activeToken)
-        const viewerQuery =
-          viewerName && activeToken !== 'active'
-            ? `?viewerId=${encodeURIComponent(viewerId)}&viewerName=${encodeURIComponent(viewerName)}`
-            : ''
+        const viewerQuery = viewerName
+          ? `?viewerId=${encodeURIComponent(viewerId)}&viewerName=${encodeURIComponent(viewerName)}`
+          : ''
         const liveRes = await fetch(`${API}/api/public/trips/${encoded}/live${viewerQuery}`, {
           cache: 'no-store',
         })
@@ -546,6 +545,24 @@ export default function App() {
       clientRef.current?.deactivate()
     }
   }, [activeToken, requiresViewerName, token, viewerId, viewerName])
+
+  // Auto-restore active LIVE trip for Admin if sessionStorage was empty
+  useEffect(() => {
+    if (token || mode !== 'admin' || trip || !adminKey) return
+    let active = true
+    fetch(`${API}/api/admin/trips/active`, {
+      headers: { 'X-Admin-Key': adminKey },
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((t) => {
+        if (active && t) saveTripState(t)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [token, mode, trip, adminKey])
 
   // Poll participants watching this trip for the Admin control room
   useEffect(() => {
@@ -740,37 +757,11 @@ export default function App() {
       {error && <div className="error">{error}</div>}
       {token ? (
         !viewerName ? (
-          <section className="panel">
-            <h1>Join Live Bus Tracking</h1>
-            <p className="muted">
-              Enter your name so the picnic admin knows who is tracking the bus.
-            </p>
-            <form
-              className="inline-form"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const cleaned = viewerDraft.trim()
-                if (!cleaned) return
-                try {
-                  localStorage.setItem(VIEWER_NAME_KEY, cleaned)
-                } catch {}
-                setViewerName(cleaned)
-              }}
-            >
-              <input
-                type="text"
-                maxLength={80}
-                placeholder="Your full name (e.g., Rahul · 1st Year)"
-                value={viewerDraft}
-                onChange={(e) => setViewerDraft(e.target.value)}
-                required
-                autoFocus
-              />
-              <button type="submit" className="primary-maroon">
-                View Live Location
-              </button>
-            </form>
-          </section>
+          <ViewerNamePrompt
+            viewerDraft={viewerDraft}
+            onChangeDraft={setViewerDraft}
+            onSubmit={(cleaned) => setViewerName(cleaned)}
+          />
         ) : (
           <ParticipantPanel
             trip={trip}
@@ -962,8 +953,13 @@ export default function App() {
             </>
           )}
         </section>
-      ) : (
-        !displayTrip && previewUnavailable ? (
+      ) : !viewerName ? (
+        <ViewerNamePrompt
+          viewerDraft={viewerDraft}
+          onChangeDraft={setViewerDraft}
+          onSubmit={(cleaned) => setViewerName(cleaned)}
+        />
+      ) : !displayTrip && previewUnavailable ? (
           <section className="panel">
             <h1>Participant view preview</h1>
             <p className="muted">
@@ -976,6 +972,11 @@ export default function App() {
           <ParticipantPanel
             trip={displayTrip}
             status={displayTrip?.status || status}
+            viewerName={viewerName}
+            onChangeViewer={() => {
+              setViewerDraft(viewerName)
+              setViewerName('')
+            }}
             stale={stale}
             lastUpdated={lastUpdated}
             nowMs={nowMs}
@@ -992,13 +993,48 @@ export default function App() {
             destCoords={destCoords}
             isPreview={true}
           />
-        )
-      )}
+        )}
       <footer>
         ⚖️ Utkal University · University Law College · 1st Year Advocates&apos; Picnic 2026
       </footer>
       </main>
     </>
+  )
+}
+
+function ViewerNamePrompt({ viewerDraft, onChangeDraft, onSubmit }) {
+  return (
+    <section className="panel">
+      <h1>Join Live Bus Tracking</h1>
+      <p className="muted">
+        Enter your name so the picnic admin knows who is viewing the bus location.
+      </p>
+      <form
+        className="inline-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const cleaned = viewerDraft.trim()
+          if (!cleaned) return
+          try {
+            localStorage.setItem(VIEWER_NAME_KEY, cleaned)
+          } catch {}
+          onSubmit(cleaned)
+        }}
+      >
+        <input
+          type="text"
+          maxLength={80}
+          placeholder="Your full name (e.g., Rahul · 1st Year)"
+          value={viewerDraft}
+          onChange={(e) => onChangeDraft(e.target.value)}
+          required
+          autoFocus
+        />
+        <button type="submit" className="primary-maroon">
+          View Live Location
+        </button>
+      </form>
+    </section>
   )
 }
 
@@ -1031,17 +1067,14 @@ function ParticipantPanel({
       </p>
       <div className="telemetry">
         <Status status={status} />
-        {isPreview ? (
-          <span className="pill">Participant Preview</span>
-        ) : (
-          viewerName && (
-            <span className="pill">
-              Viewing as: {viewerName}
-              <button type="button" className="link-btn" onClick={onChangeViewer}>
-                Change
-              </button>
-            </span>
-          )
+        {isPreview && <span className="pill">Participant Preview</span>}
+        {viewerName && (
+          <span className="pill">
+            Viewing as: {viewerName}
+            <button type="button" className="link-btn" onClick={onChangeViewer}>
+              Change
+            </button>
+          </span>
         )}
         {status === 'LIVE' && (
           <span className="pill">{stale ? 'Signal delayed' : 'Auto-updating every 2s'}</span>

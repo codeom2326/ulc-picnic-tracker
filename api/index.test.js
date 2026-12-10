@@ -367,14 +367,34 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(viewersRes.data.viewers[0].name, 'Priya');
   assert.equal(viewersRes.data.viewers[1].name, 'Rahul M');
 
-  // 9g. Public active live preview endpoint returns active trip without publicToken
+  // 9g. Public active live preview endpoint records viewer name & returns active trip without publicToken
+  const unauthActiveAdmin = await invoke(handler, {
+    url: '/api/index.js?route=admin/trips/active',
+  });
+  assert.equal(unauthActiveAdmin.status, 401);
+
+  const activeAdmin = await invoke(handler, {
+    url: '/api/index.js?route=admin/trips/active',
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(activeAdmin.status, 200);
+  assert.equal(activeAdmin.data.status, 'LIVE');
+  assert.ok(activeAdmin.data.publicToken);
+
   const activePreview = await invoke(handler, {
-    url: '/api/index.js?route=public/trips/active/live',
+    url: '/api/index.js?route=public/trips/active/live&viewerId=v3&viewerName=Sneha',
   });
   assert.equal(activePreview.status, 200);
   assert.equal(activePreview.data.trip.status, 'LIVE');
   assert.equal(activePreview.data.trip.publicToken, undefined);
   assert.ok(activePreview.data.location);
+
+  const viewersAfterPreview = await invoke(handler, {
+    url: `/api/index.js?route=admin/trips/${activeAdmin.data.id}/viewers`,
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(viewersAfterPreview.status, 200);
+  assert.ok(viewersAfterPreview.data.viewers.some((v) => v.name === 'Sneha'));
 
   // 10. Stop trip
   const stopped = await invoke(handler, {

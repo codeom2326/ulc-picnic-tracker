@@ -229,6 +229,20 @@ export function createHandler(deps = {}) {
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 
+      if (req.method === 'GET' && route === 'admin/trips/active') {
+        checkAdmin(req);
+        const result = await pool.query(
+          `SELECT * FROM picnic_trips
+           WHERE status = 'LIVE'
+           ORDER BY started_at DESC NULLS LAST, id DESC
+           LIMIT 1`
+        );
+        if (result.rowCount === 0) {
+          throw new HttpError(404, 'No active live trip');
+        }
+        return res.status(200).json(toTripView(result.rows[0], true));
+      }
+
       let match = route.match(/^admin\/trips\/([^/]+)\/start$/);
       if (req.method === 'POST' && match) {
         checkAdmin(req);
