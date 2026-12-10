@@ -821,6 +821,7 @@ export default function App() {
             destinationCoords={destCoords}
             destinationLabel={destLabel}
             follow={followBus}
+            onUserDrag={() => setFollowBus(false)}
             isLive={status === 'LIVE'}
             speedKph={speedKph}
           />
@@ -972,6 +973,15 @@ export default function App() {
                 routeEstimate={routeEstimate}
                 nowMs={nowMs}
               />
+              <div className="map-controls">
+                <button
+                  type="button"
+                  className={followBus ? 'active' : 'secondary'}
+                  onClick={() => setFollowBus((v) => !v)}
+                >
+                  {followBus ? 'Following bus' : 'Follow bus'}
+                </button>
+              </div>
               <Map
                 position={position}
                 center={center}
@@ -979,7 +989,8 @@ export default function App() {
                 plannedRoute={routeEstimate.routeLine}
                 destinationCoords={destCoords}
                 destinationLabel={destLabel}
-                follow={true}
+                follow={followBus}
+                onUserDrag={() => setFollowBus(false)}
                 isLive={status === 'LIVE'}
                 speedKph={speedKph}
               />
@@ -1018,12 +1029,37 @@ function Status({ status }) {
   )
 }
 
-function RecenterMap({ center, hasPosition, follow }) {
+function RecenterMap({ center, hasPosition, follow, onUserDrag }) {
   const map = useMap()
+  const didInitialZoomRef = useRef(false)
+  const isDraggingRef = useRef(false)
+
   useEffect(() => {
-    if (!follow) return
-    map.setView(center, hasPosition ? Math.max(map.getZoom(), 14) : 12, { animate: true })
+    function handleDragStart() {
+      isDraggingRef.current = true
+      onUserDrag?.()
+    }
+    function handleDragEnd() {
+      isDraggingRef.current = false
+    }
+    map.on('dragstart', handleDragStart)
+    map.on('dragend', handleDragEnd)
+    return () => {
+      map.off('dragstart', handleDragStart)
+      map.off('dragend', handleDragEnd)
+    }
+  }, [map, onUserDrag])
+
+  useEffect(() => {
+    if (!follow || isDraggingRef.current) return
+    if (hasPosition && !didInitialZoomRef.current) {
+      didInitialZoomRef.current = true
+      map.setView(center, Math.max(map.getZoom(), 14), { animate: true })
+    } else {
+      map.panTo(center, { animate: true })
+    }
   }, [map, center[0], center[1], hasPosition, follow])
+
   return null
 }
 
@@ -1115,6 +1151,7 @@ function Map({
   destinationCoords,
   destinationLabel,
   follow,
+  onUserDrag,
   isLive,
   speedKph,
 }) {
@@ -1127,7 +1164,12 @@ function Map({
   return (
     <div className="map">
       <MapContainer center={center} zoom={position ? 14 : 12} scrollWheelZoom>
-        <RecenterMap center={center} hasPosition={Boolean(position)} follow={follow} />
+        <RecenterMap
+          center={center}
+          hasPosition={Boolean(position)}
+          follow={follow}
+          onUserDrag={onUserDrag}
+        />
         <TileLayer
           attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
