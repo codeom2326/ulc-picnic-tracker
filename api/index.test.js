@@ -10,11 +10,13 @@ function makeFakePool() {
   const attendance = [];
   let budgetRow = null;
   const expenses = [];
+  const members = [];
   let tripSeq = 1;
   let locSeq = 1;
   let msgSeq = 1;
   let attSeq = 1;
   let expSeq = 1;
+  let memberSeq = 1;
 
   return {
     async query(sql, params = []) {
@@ -159,6 +161,15 @@ function makeFakePool() {
         row.boarded_at = row.status === 'BOARDED' ? new Date().toISOString() : null;
         return { rows: [row], rowCount: 1 };
       }
+      if (normalized.startsWith('DELETE FROM trip_attendance WHERE trip_id = $1 AND LOWER(student_name)')) {
+        const [tripId, name] = params;
+        for (let i = attendance.length - 1; i >= 0; i--) {
+          if (attendance[i].trip_id === tripId && attendance[i].student_name.toLowerCase() === String(name).toLowerCase()) {
+            attendance.splice(i, 1);
+          }
+        }
+        return { rows: [], rowCount: 0 };
+      }
       if (normalized.startsWith('DELETE FROM trip_attendance')) {
         const idx = attendance.findIndex((a) => a.id === params[0] && a.trip_id === params[1]);
         if (idx === -1) return { rows: [], rowCount: 0 };
@@ -187,7 +198,10 @@ function makeFakePool() {
         const latest = liveTrips[liveTrips.length - 1];
         return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
       }
-      if (normalized.startsWith('SELECT * FROM picnic_trips ORDER BY (status =')) {
+      if (
+        normalized.startsWith('SELECT * FROM picnic_trips ORDER BY (status =') ||
+        normalized.startsWith('SELECT id FROM picnic_trips ORDER BY (status =')
+      ) {
         const sorted = [...trips].sort((a, b) => {
           if (a.status === 'LIVE' && b.status !== 'LIVE') return -1;
           if (b.status === 'LIVE' && a.status !== 'LIVE') return 1;
@@ -223,6 +237,7 @@ function makeFakePool() {
             target_budget: 19800,
             member_count: 22,
             seeded: false,
+            members_seeded: false,
             updated_at: new Date().toISOString(),
           };
         }
@@ -232,6 +247,55 @@ function makeFakePool() {
         if (!budgetRow || budgetRow.seeded) return { rows: [], rowCount: 0 };
         budgetRow.seeded = true;
         return { rows: [{ id: 1 }], rowCount: 1 };
+      }
+      if (normalized.startsWith('UPDATE picnic_budget SET members_seeded = TRUE')) {
+        if (!budgetRow || budgetRow.members_seeded) return { rows: [], rowCount: 0 };
+        budgetRow.members_seeded = true;
+        return { rows: [{ id: 1 }], rowCount: 1 };
+      }
+      if (normalized === 'SELECT id FROM picnic_members LIMIT 1') {
+        return { rows: members.slice(0, 1).map((m) => ({ id: m.id })), rowCount: members.length ? 1 : 0 };
+      }
+      if (normalized.startsWith('INSERT INTO picnic_members')) {
+        const [name, feeAmount] = params;
+        const nowIso = new Date().toISOString();
+        const row = {
+          id: memberSeq++,
+          name,
+          fee_amount: feeAmount,
+          updated_at: nowIso,
+          created_at: nowIso,
+        };
+        members.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members')) {
+        return { rows: [...members], rowCount: members.length };
+      }
+      if (normalized.startsWith('SELECT COALESCE(SUM(fee_amount), 0) AS total_collection')) {
+        const total = members.reduce((s, m) => s + m.fee_amount, 0);
+        return { rows: [{ total_collection: total, member_count: members.length }], rowCount: 1 };
+      }
+      if (normalized.startsWith('UPDATE picnic_members SET fee_amount =')) {
+        const [feeAmount, id] = params;
+        const m = members.find((x) => x.id === id);
+        if (!m) return { rows: [], rowCount: 0 };
+        m.fee_amount = feeAmount;
+        m.updated_at = new Date().toISOString();
+        return { rows: [m], rowCount: 1 };
+      }
+      if (normalized.startsWith('DELETE FROM picnic_members')) {
+        const idx = members.findIndex((m) => m.id === params[0]);
+        if (idx === -1) return { rows: [], rowCount: 0 };
+        const [removed] = members.splice(idx, 1);
+        return { rows: [removed], rowCount: 1 };
+      }
+      if (normalized.startsWith('UPDATE picnic_budget SET total_collection = $1, member_count = $2')) {
+        const [totalCollection, memberCount] = params;
+        budgetRow.total_collection = totalCollection;
+        budgetRow.member_count = memberCount;
+        budgetRow.updated_at = new Date().toISOString();
+        return { rows: [budgetRow], rowCount: 1 };
       }
       if (normalized === 'SELECT id FROM picnic_expenses LIMIT 1') {
         return { rows: expenses.slice(0, 1).map((e) => ({ id: e.id })), rowCount: expenses.length ? 1 : 0 };
@@ -716,4 +780,45 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(delExpense.status, 200);
   assert.equal(delExpense.data.finance.totals.totalExpenses, 3000);
+
+  // 13. Admin member fee register (not exposed publicly)
+  const pubAfter = await invoke(handler, { url: '/api/index.js?route=public/finance' });
+  assert.equal(pubAfter.data.members, undefined);
+
+  const adminFinanceRes = await invoke(handler, {
+    url: '/api/index.js?route=admin/finance',
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(adminFinanceRes.status, 200);
+  assert.equal(adminFinanceRes.data.members.length, 22);
+  assert.equal(adminFinanceRes.data.members[0].feeAmount, 900);
+
+  const addedMemberFee = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/finance/members',
+    headers: { 'x-admin-key': 'Krish@2008' },
+    body: { name: 'Priya Nair', feeAmount: 500 },
+  });
+  assert.equal(addedMemberFee.status, 200);
+  assert.equal(addedMemberFee.data.finance.members.length, 23);
+  assert.equal(addedMemberFee.data.finance.totals.totalCollection, 20300);
+
+  const updatedMemberFee = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/finance/members/${addedMemberFee.data.member.id}/fee`,
+    headers: { 'x-admin-key': 'Krish@2008' },
+    body: { feeAmount: 1000 },
+  });
+  assert.equal(updatedMemberFee.status, 200);
+  assert.equal(updatedMemberFee.data.member.feeAmount, 1000);
+  assert.equal(updatedMemberFee.data.finance.totals.totalCollection, 20800);
+
+  const deletedMemberFee = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/finance/members/${addedMemberFee.data.member.id}/delete`,
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(deletedMemberFee.status, 200);
+  assert.equal(deletedMemberFee.data.finance.members.length, 22);
+  assert.equal(deletedMemberFee.data.finance.totals.totalCollection, 19800);
 });

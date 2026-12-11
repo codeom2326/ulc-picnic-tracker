@@ -263,10 +263,20 @@ function toExpenseView(row) {
   };
 }
 
+function toMemberView(row) {
+  return {
+    id: Number(row.id),
+    name: row.name,
+    feeAmount: Number(row.fee_amount || 0),
+    updatedAt: row.updated_at,
+    createdAt: row.created_at,
+  };
+}
+
 async function ensureFinanceInitialized(pool) {
   await pool.query(
-    `INSERT INTO picnic_budget (id, total_collection, target_budget, member_count, seeded, updated_at)
-     VALUES (1, 19800, 19800, 22, FALSE, NOW())
+    `INSERT INTO picnic_budget (id, total_collection, target_budget, member_count, seeded, members_seeded, updated_at)
+     VALUES (1, 19800, 19800, 22, FALSE, FALSE, NOW())
      ON CONFLICT (id) DO NOTHING`
   );
   const claimRes = await pool.query(
@@ -275,25 +285,65 @@ async function ensureFinanceInitialized(pool) {
      WHERE id = 1 AND seeded = FALSE
      RETURNING id`
   );
-  if (claimRes.rowCount === 0) return;
+  if (claimRes.rowCount > 0) {
+    const existing = await pool.query('SELECT id FROM picnic_expenses LIMIT 1');
+    if (existing.rowCount === 0) {
+      await pool.query(
+        `INSERT INTO picnic_expenses (title, category, amount, status, spent_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         RETURNING *`,
+        ['Traveller booking payment', 'Transport', 3000, 'PAID']
+      );
+    }
+  }
 
-  const existing = await pool.query('SELECT id FROM picnic_expenses LIMIT 1');
-  if (existing.rowCount === 0) {
-    await pool.query(
-      `INSERT INTO picnic_expenses (title, category, amount, status, spent_at)
-       VALUES ($1, $2, $3, $4, NOW())
-       RETURNING *`,
-      ['Traveller booking payment', 'Transport', 3000, 'PAID']
-    );
+  const claimMembersRes = await pool.query(
+    `UPDATE picnic_budget
+     SET members_seeded = TRUE
+     WHERE id = 1 AND members_seeded = FALSE
+     RETURNING id`
+  );
+  if (claimMembersRes.rowCount > 0) {
+    const existingMembers = await pool.query('SELECT id FROM picnic_members LIMIT 1');
+    if (existingMembers.rowCount === 0) {
+      for (const name of DEFAULT_PICNIC_MEMBERS) {
+        await pool.query(
+          `INSERT INTO picnic_members (name, fee_amount, updated_at, created_at)
+           VALUES ($1, $2, NOW(), NOW())
+           RETURNING *`,
+          [name, 900]
+        );
+      }
+    }
   }
 }
 
-async function fetchFinanceState(pool) {
+async function syncBudgetTotalsFromMembers(pool) {
+  const aggRes = await pool.query(
+    'SELECT COALESCE(SUM(fee_amount), 0) AS total_collection, COUNT(*) AS member_count FROM picnic_members'
+  );
+  const totalCollection = Number(aggRes.rows[0]?.total_collection || 0);
+  const memberCount = Number(aggRes.rows[0]?.member_count || 0);
+  await pool.query(
+    `UPDATE picnic_budget
+     SET total_collection = $1, member_count = $2, updated_at = NOW()
+     WHERE id = 1`,
+    [totalCollection, memberCount]
+  );
+}
+
+async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   await ensureFinanceInitialized(pool);
-  const [budgetRes, expensesRes] = await Promise.all([
+  const queries = [
     pool.query('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget WHERE id = 1'),
     pool.query('SELECT id, title, category, amount, status, spent_at FROM picnic_expenses ORDER BY spent_at DESC, id DESC'),
-  ]);
+  ];
+  if (includeMembers) {
+    queries.push(
+      pool.query('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members ORDER BY id ASC')
+    );
+  }
+  const [budgetRes, expensesRes, membersRes] = await Promise.all(queries);
   const b = budgetRes.rows[0] || {
     total_collection: 19800,
     target_budget: 19800,
@@ -314,7 +364,7 @@ async function fetchFinanceState(pool) {
   const budgetUsedPct =
     denominator > 0 ? Math.round(((totalExpenses / denominator) * 100) * 10) / 10 : 0;
 
-  return {
+  const state = {
     budget: {
       totalCollection,
       targetBudget,
@@ -332,6 +382,10 @@ async function fetchFinanceState(pool) {
       budgetUsedPct,
     },
   };
+  if (includeMembers) {
+    state.members = membersRes.rows.map(toMemberView);
+  }
+  return state;
 }
 
 async function fetchTripExtras(pool, tripId) {
@@ -766,8 +820,111 @@ export function createHandler(deps = {}) {
       }
 
       if (req.method === 'GET' && route === 'public/finance') {
-        const finance = await fetchFinanceState(pool);
+        const finance = await fetchFinanceState(pool, { includeMembers: false });
         return res.status(200).json(finance);
+      }
+
+      if (req.method === 'GET' && route === 'admin/finance') {
+        checkAdmin(req);
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        return res.status(200).json(finance);
+      }
+
+      if (req.method === 'POST' && route === 'admin/finance/members') {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const body = await readJsonBody(req);
+        const name = String(body.name || '').trim().slice(0, 120);
+        const rawFee = body.feeAmount == null || body.feeAmount === '' ? 0 : Number(body.feeAmount);
+        const feeAmount = Math.round(rawFee);
+        const pickupPoint = String(body.pickupPoint || 'ULC Campus').trim().slice(0, 160) || 'ULC Campus';
+        if (!name || !Number.isFinite(feeAmount) || feeAmount < 0) {
+          throw new HttpError(400, 'Member name and non-negative fee amount are required');
+        }
+        const memberRes = await pool.query(
+          `INSERT INTO picnic_members (name, fee_amount, updated_at, created_at)
+           VALUES ($1, $2, NOW(), NOW())
+           RETURNING *`,
+          [name, feeAmount]
+        );
+        await syncBudgetTotalsFromMembers(pool);
+
+        const latestTripRes = await pool.query(
+          `SELECT id FROM picnic_trips ORDER BY (status = 'LIVE') DESC, id DESC LIMIT 1`
+        );
+        if (latestTripRes.rowCount > 0) {
+          const latestTripId = latestTripRes.rows[0].id;
+          const existingAttRes = await pool.query(
+            'SELECT student_name FROM trip_attendance WHERE trip_id = $1',
+            [latestTripId]
+          );
+          const alreadyOnBoard = existingAttRes.rows.some(
+            (r) => String(r.student_name || '').trim().toLowerCase() === name.toLowerCase()
+          );
+          if (!alreadyOnBoard) {
+            await pool.query(
+              `INSERT INTO trip_attendance (trip_id, student_name, pickup_point, status, boarded_at, created_at)
+               VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'BOARDED' THEN NOW() ELSE NULL END, NOW())
+               RETURNING *`,
+              [latestTripId, name, pickupPoint, 'WAITING']
+            );
+          }
+        }
+
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        return res.status(200).json({ member: toMemberView(memberRes.rows[0]), finance });
+      }
+
+      match = route.match(/^admin\/finance\/members\/([^/]+)\/fee$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const memberId = parseTripId(match[1]);
+        const body = await readJsonBody(req);
+        const feeAmount = Math.round(Number(body.feeAmount));
+        if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+          throw new HttpError(400, 'Fee amount must be zero or positive');
+        }
+        const updRes = await pool.query(
+          `UPDATE picnic_members
+           SET fee_amount = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING *`,
+          [feeAmount, memberId]
+        );
+        if (updRes.rowCount === 0) {
+          throw new HttpError(404, 'Member not found');
+        }
+        await syncBudgetTotalsFromMembers(pool);
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        return res.status(200).json({ member: toMemberView(updRes.rows[0]), finance });
+      }
+
+      match = route.match(/^admin\/finance\/members\/([^/]+)(?:\/delete)?$/);
+      if ((req.method === 'DELETE' || req.method === 'POST') && match) {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const memberId = parseTripId(match[1]);
+        const delRes = await pool.query(
+          'DELETE FROM picnic_members WHERE id = $1 RETURNING id, name',
+          [memberId]
+        );
+        if (delRes.rowCount === 0) {
+          throw new HttpError(404, 'Member not found');
+        }
+        await syncBudgetTotalsFromMembers(pool);
+        const deletedName = delRes.rows[0].name;
+        const latestTripRes = await pool.query(
+          `SELECT id FROM picnic_trips ORDER BY (status = 'LIVE') DESC, id DESC LIMIT 1`
+        );
+        if (latestTripRes.rowCount > 0 && deletedName) {
+          await pool.query(
+            'DELETE FROM trip_attendance WHERE trip_id = $1 AND LOWER(student_name) = LOWER($2)',
+            [latestTripRes.rows[0].id, deletedName]
+          );
+        }
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        return res.status(200).json({ ok: true, id: memberId, finance });
       }
 
       if (req.method === 'POST' && route === 'admin/finance/budget') {
@@ -790,7 +947,7 @@ export function createHandler(deps = {}) {
            WHERE id = 1`,
           [totalCollection, targetBudget, memberCount]
         );
-        const finance = await fetchFinanceState(pool);
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
         return res.status(200).json(finance);
       }
 
@@ -811,7 +968,7 @@ export function createHandler(deps = {}) {
            RETURNING *`,
           [title, category, amount, status]
         );
-        const finance = await fetchFinanceState(pool);
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
         return res.status(200).json({ expense: toExpenseView(expRes.rows[0]), finance });
       }
 
@@ -826,7 +983,7 @@ export function createHandler(deps = {}) {
         if (delRes.rowCount === 0) {
           throw new HttpError(404, 'Expense not found');
         }
-        const finance = await fetchFinanceState(pool);
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
         return res.status(200).json({ ok: true, id: expId, finance });
       }
 

@@ -292,6 +292,8 @@ export default function App() {
   const [expCategoryDraft, setExpCategoryDraft] = useState('Food & Refreshments')
   const [expAmountDraft, setExpAmountDraft] = useState('')
   const [expStatusDraft, setExpStatusDraft] = useState('PAID')
+  const [memberNameDraft, setMemberNameDraft] = useState('')
+  const [memberFeeDraft, setMemberFeeDraft] = useState('900')
   const [financeBusy, setFinanceBusy] = useState(false)
   const financeBusyRef = useRef(false)
   const [overrideToken, setOverrideToken] = useState(null)
@@ -837,16 +839,21 @@ export default function App() {
     }
   }, [token, mode, adminUnlocked, trip?.publicToken, status, isSharing])
 
-  // Load and refresh picnic collection, budget, and expenses when viewing Admin or Expenses tab
+  // Load and refresh picnic collection, budget, expenses (and members+fees in Admin)
   useEffect(() => {
     const viewingExpenses = (token && tokenTab === 'expenses') || (!token && mode === 'expenses')
-    const viewingAdmin = !token && mode === 'admin' && adminUnlocked
+    const viewingAdmin = !token && mode === 'admin' && adminUnlocked && Boolean(adminKey)
     if (!viewingExpenses && !viewingAdmin) return
     let active = true
     async function loadFinance() {
       if (document.visibilityState === 'hidden') return
       try {
-        const res = await fetch(`${API}/api/public/finance`, { cache: 'no-store' })
+        const res = viewingAdmin
+          ? await fetch(`${API}/api/admin/finance`, {
+              headers: { 'X-Admin-Key': adminKey },
+              cache: 'no-store',
+            })
+          : await fetch(`${API}/api/public/finance`, { cache: 'no-store' })
         if (!res.ok || !active) return
         const data = await res.json()
         if (!active || !data?.budget) return
@@ -866,7 +873,7 @@ export default function App() {
       active = false
       clearInterval(id)
     }
-  }, [token, tokenTab, mode, adminUnlocked])
+  }, [token, tokenTab, mode, adminUnlocked, adminKey])
 
   useEffect(
     () => () => {
@@ -1205,6 +1212,103 @@ export default function App() {
       const data = await r.json()
       if (data.finance) setFinance(data.finance)
       setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  function applyUpdatedFinance(nextFinance) {
+    if (!nextFinance) return
+    setFinance(nextFinance)
+    budgetDirtyRef.current = false
+    if (nextFinance.budget) {
+      setBudgetCollectionDraft(String(nextFinance.budget.totalCollection))
+      setBudgetTargetDraft(String(nextFinance.budget.targetBudget))
+      setBudgetMembersDraft(String(nextFinance.budget.memberCount))
+    }
+  }
+
+  async function refreshCurrentTripDetails() {
+    if (!trip?.id || !adminKey) return
+    try {
+      const dRes = await fetch(`${API}/api/admin/trips/${trip.id}/details`, {
+        headers: { 'X-Admin-Key': adminKey },
+        cache: 'no-store',
+      })
+      if (!dRes.ok) return
+      const details = await dRes.json()
+      if (Array.isArray(details.attendance)) setAttendance(details.attendance)
+    } catch {}
+  }
+
+  async function addFinanceMember(e) {
+    e.preventDefault()
+    const name = memberNameDraft.trim()
+    const feeAmount = memberFeeDraft === '' ? 0 : Number(memberFeeDraft)
+    if (!name || !Number.isFinite(feeAmount) || feeAmount < 0 || financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/members`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name, feeAmount }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      applyUpdatedFinance(data.finance)
+      setMemberNameDraft('')
+      setMemberFeeDraft('900')
+      setError('')
+      await refreshCurrentTripDetails()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  async function updateMemberFee(memberId, rawFee) {
+    const feeAmount = Number(rawFee)
+    if (!Number.isFinite(feeAmount) || feeAmount < 0 || financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/members/${memberId}/fee`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ feeAmount }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      applyUpdatedFinance(data.finance)
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  async function deleteFinanceMember(memberId) {
+    if (financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/members/${memberId}/delete`, {
+        method: 'POST',
+        headers,
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      applyUpdatedFinance(data.finance)
+      setError('')
+      await refreshCurrentTripDetails()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1579,6 +1683,13 @@ export default function App() {
             onExpStatusChange={setExpStatusDraft}
             onAddExpense={addExpense}
             onDeleteExpense={deleteExpense}
+            memberNameDraft={memberNameDraft}
+            onMemberNameChange={setMemberNameDraft}
+            memberFeeDraft={memberFeeDraft}
+            onMemberFeeChange={setMemberFeeDraft}
+            onAddMemberFee={addFinanceMember}
+            onUpdateMemberFee={updateMemberFee}
+            onDeleteMemberFee={deleteFinanceMember}
             busy={financeBusy}
           />
         </section>
@@ -2229,6 +2340,136 @@ function FinanceCharts({ finance }) {
   )
 }
 
+function AdminMembersFeeSection({
+  members,
+  nameDraft,
+  onNameChange,
+  feeDraft,
+  onFeeChange,
+  onAddMember,
+  onSaveFee,
+  onDeleteMember,
+  busy,
+}) {
+  const [memberSearch, setMemberSearch] = useState('')
+  const [feeEdits, setFeeEdits] = useState({})
+
+  const query = memberSearch.trim().toLowerCase()
+  const visibleMembers = members
+    .map((m, idx) => ({ member: m, number: idx + 1 }))
+    .filter(({ member }) => !query || String(member.name || '').toLowerCase().includes(query))
+
+  const totalFees = members.reduce((sum, m) => sum + (Number(m.feeAmount) || 0), 0)
+
+  return (
+    <div className="share">
+      <b>
+        Admin Member &amp; Individual Fee Register ({members.length} members · {formatInr(totalFees)}{' '}
+        collected)
+      </b>
+      <small>
+        Visible only in Admin. Add or delete members and update each member&apos;s fee individually
+        — Total Collection and graphs update automatically.
+      </small>
+      <form className="inline-form" onSubmit={onAddMember}>
+        <input
+          type="text"
+          maxLength={120}
+          placeholder="Add member name (e.g., Suman Das)"
+          value={nameDraft}
+          onChange={(e) => onNameChange(e.target.value)}
+          required
+        />
+        <input
+          type="number"
+          min="0"
+          step="1"
+          placeholder="Fee (₹)"
+          value={feeDraft}
+          onChange={(e) => onFeeChange(e.target.value)}
+          required
+        />
+        <button type="submit" className="primary-maroon" disabled={busy}>
+          {busy ? 'Saving…' : '+ Add Member & Fee'}
+        </button>
+      </form>
+      {members.length > 0 && (
+        <div className="att-toolbar">
+          <input
+            type="search"
+            className="att-search"
+            placeholder="Search member by name…"
+            value={memberSearch}
+            onChange={(e) => setMemberSearch(e.target.value)}
+          />
+        </div>
+      )}
+      {members.length === 0 ? (
+        <small>No members in register yet.</small>
+      ) : visibleMembers.length === 0 ? (
+        <small>No members match your search.</small>
+      ) : (
+        <div className="attendance-list">
+          {visibleMembers.map(({ member: m, number }) => {
+            const draftVal =
+              feeEdits[m.id] !== undefined ? feeEdits[m.id] : String(m.feeAmount ?? 0)
+            const unchanged = Number(draftVal) === Number(m.feeAmount)
+            return (
+              <div className="att-row" key={m.id}>
+                <div className="att-info">
+                  <b>
+                    {number}. {m.name}
+                  </b>
+                  <small>Individual fee record (Admin only)</small>
+                </div>
+                <div className="att-actions">
+                  <span className={'att-badge ' + (m.feeAmount > 0 ? 'boarded' : 'waiting')}>
+                    {formatInr(m.feeAmount)} {m.feeAmount > 0 ? 'Paid' : 'Pending'}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="fee-input"
+                    aria-label={`Fee for ${m.name}`}
+                    value={draftVal}
+                    onChange={(e) =>
+                      setFeeEdits((prev) => ({ ...prev, [m.id]: e.target.value }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="secondary mini-btn"
+                    disabled={busy || unchanged || draftVal === '' || Number(draftVal) < 0}
+                    onClick={async () => {
+                      await onSaveFee?.(m.id, draftVal)
+                      setFeeEdits((prev) => {
+                        const next = { ...prev }
+                        delete next[m.id]
+                        return next
+                      })
+                    }}
+                  >
+                    Save Fee
+                  </button>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={busy}
+                    onClick={() => onDeleteMember?.(m.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function FinanceTrackerPanel({
   finance,
   isAdmin,
@@ -2249,11 +2490,19 @@ function FinanceTrackerPanel({
   onExpStatusChange,
   onAddExpense,
   onDeleteExpense,
+  memberNameDraft,
+  onMemberNameChange,
+  memberFeeDraft,
+  onMemberFeeChange,
+  onAddMemberFee,
+  onUpdateMemberFee,
+  onDeleteMemberFee,
   busy,
 }) {
   const budget = finance?.budget || DEFAULT_FINANCE_STATE.budget
   const totals = finance?.totals || DEFAULT_FINANCE_STATE.totals
   const expenses = finance?.expenses || []
+  const members = finance?.members || []
 
   return (
     <div className="share">
@@ -2403,6 +2652,20 @@ function FinanceTrackerPanel({
           ))
         )}
       </div>
+
+      {isAdmin && (
+        <AdminMembersFeeSection
+          members={members}
+          nameDraft={memberNameDraft}
+          onNameChange={onMemberNameChange}
+          feeDraft={memberFeeDraft}
+          onFeeChange={onMemberFeeChange}
+          onAddMember={onAddMemberFee}
+          onSaveFee={onUpdateMemberFee}
+          onDeleteMember={onDeleteMemberFee}
+          busy={busy}
+        />
+      )}
     </div>
   )
 }

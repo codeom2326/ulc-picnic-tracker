@@ -893,6 +893,17 @@ button.active {
   gap: 6px;
 }
 
+.fee-input {
+  width: 96px;
+  padding: 6px 9px;
+  border: 1.5px solid #d9c8a5;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.98);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .coords-card {
   margin-top: 14px;
   padding: 12px 15px;

@@ -138,7 +138,21 @@ export async function ensureSchema(dbPool = getPool()) {
           target_budget INTEGER NOT NULL DEFAULT 19800,
           member_count INTEGER NOT NULL DEFAULT 22,
           seeded BOOLEAN NOT NULL DEFAULT FALSE,
+          members_seeded BOOLEAN NOT NULL DEFAULT FALSE,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await dbPool.query(`
+        ALTER TABLE picnic_budget
+        ADD COLUMN IF NOT EXISTS members_seeded BOOLEAN NOT NULL DEFAULT FALSE;
+      `);
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS picnic_members (
+          id BIGSERIAL PRIMARY KEY,
+          name VARCHAR(120) NOT NULL,
+          fee_amount INTEGER NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
       await dbPool.query(`
