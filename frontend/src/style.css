@@ -506,6 +506,42 @@ button.active {
   font-size: 14px;
 }
 
+.password-wrap {
+  position: relative;
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrap input {
+  width: 100%;
+  padding-right: 44px;
+}
+
+.eye-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--navy);
+  cursor: pointer;
+}
+
+.eye-btn:hover:not(:disabled) {
+  background: rgba(15, 35, 66, 0.08);
+  transform: translateY(-50%);
+  box-shadow: none;
+}
+
 .link-btn {
   background: transparent;
   border: 0;
