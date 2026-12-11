@@ -131,6 +131,26 @@ export async function ensureSchema(dbPool = getPool()) {
         CREATE INDEX IF NOT EXISTS idx_trip_attendance_created
         ON trip_attendance (trip_id, created_at ASC);
       `);
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS picnic_budget (
+          id INTEGER PRIMARY KEY DEFAULT 1,
+          total_collection INTEGER NOT NULL DEFAULT 19800,
+          target_budget INTEGER NOT NULL DEFAULT 19800,
+          member_count INTEGER NOT NULL DEFAULT 22,
+          seeded BOOLEAN NOT NULL DEFAULT FALSE,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS picnic_expenses (
+          id BIGSERIAL PRIMARY KEY,
+          title VARCHAR(160) NOT NULL,
+          category VARCHAR(64) NOT NULL DEFAULT 'Transport',
+          amount INTEGER NOT NULL,
+          status VARCHAR(32) NOT NULL DEFAULT 'PAID',
+          spent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
     })().catch((err) => {
       schemaReadyPromise = null;
       throw err;

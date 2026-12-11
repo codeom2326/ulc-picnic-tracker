@@ -8,10 +8,13 @@ function makeFakePool() {
   const viewers = [];
   const messages = [];
   const attendance = [];
+  let budgetRow = null;
+  const expenses = [];
   let tripSeq = 1;
   let locSeq = 1;
   let msgSeq = 1;
   let attSeq = 1;
+  let expSeq = 1;
 
   return {
     async query(sql, params = []) {
@@ -211,6 +214,61 @@ function makeFakePool() {
         const tripLocs = locations.filter((l) => l.trip_id === params[0]);
         const latest = tripLocs[tripLocs.length - 1];
         return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
+      }
+      if (normalized.startsWith('INSERT INTO picnic_budget')) {
+        if (!budgetRow) {
+          budgetRow = {
+            id: 1,
+            total_collection: 19800,
+            target_budget: 19800,
+            member_count: 22,
+            seeded: false,
+            updated_at: new Date().toISOString(),
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith('UPDATE picnic_budget SET seeded = TRUE')) {
+        if (!budgetRow || budgetRow.seeded) return { rows: [], rowCount: 0 };
+        budgetRow.seeded = true;
+        return { rows: [{ id: 1 }], rowCount: 1 };
+      }
+      if (normalized === 'SELECT id FROM picnic_expenses LIMIT 1') {
+        return { rows: expenses.slice(0, 1).map((e) => ({ id: e.id })), rowCount: expenses.length ? 1 : 0 };
+      }
+      if (normalized.startsWith('INSERT INTO picnic_expenses')) {
+        const [title, category, amount, status] = params;
+        const row = {
+          id: expSeq++,
+          title,
+          category,
+          amount,
+          status,
+          spent_at: new Date().toISOString(),
+        };
+        expenses.push(row);
+        return { rows: [row], rowCount: 1 };
+      }
+      if (normalized.startsWith('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget')) {
+        return { rows: budgetRow ? [budgetRow] : [], rowCount: budgetRow ? 1 : 0 };
+      }
+      if (normalized.startsWith('SELECT id, title, category, amount, status, spent_at FROM picnic_expenses')) {
+        const rows = [...expenses].reverse();
+        return { rows, rowCount: rows.length };
+      }
+      if (normalized.startsWith('UPDATE picnic_budget SET total_collection =')) {
+        const [totalCollection, targetBudget, memberCount] = params;
+        budgetRow.total_collection = totalCollection;
+        budgetRow.target_budget = targetBudget;
+        budgetRow.member_count = memberCount;
+        budgetRow.updated_at = new Date().toISOString();
+        return { rows: [budgetRow], rowCount: 1 };
+      }
+      if (normalized.startsWith('DELETE FROM picnic_expenses')) {
+        const idx = expenses.findIndex((e) => e.id === params[0]);
+        if (idx === -1) return { rows: [], rowCount: 0 };
+        const [removed] = expenses.splice(idx, 1);
+        return { rows: [{ id: removed.id }], rowCount: 1 };
       }
       throw new Error(`Unexpected SQL in mock: ${normalized}`);
     },
@@ -615,4 +673,47 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(okAuth.status, 200);
   assert.equal(okAuth.data.ok, true);
+
+  // 12. Picnic collection, budget, and expenses tracker endpoints
+  const initialFinance = await invoke(handler, {
+    url: '/api/index.js?route=public/finance',
+  });
+  assert.equal(initialFinance.status, 200);
+  assert.equal(initialFinance.data.totals.totalCollection, 19800);
+  assert.equal(initialFinance.data.totals.totalExpenses, 3000);
+  assert.equal(initialFinance.data.totals.remainingFromCollection, 16800);
+
+  const unauthBudget = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/finance/budget',
+    body: { totalCollection: 20000, targetBudget: 22000, memberCount: 23 },
+  });
+  assert.equal(unauthBudget.status, 401);
+
+  const updatedBudget = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/finance/budget',
+    headers: { 'x-admin-key': 'Krish@2008' },
+    body: { totalCollection: 20700, targetBudget: 22000, memberCount: 23 },
+  });
+  assert.equal(updatedBudget.status, 200);
+  assert.equal(updatedBudget.data.budget.targetBudget, 22000);
+
+  const addedExpense = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/finance/expenses',
+    headers: { 'x-admin-key': 'Krish@2008' },
+    body: { title: 'Snacks & Water', category: 'Food & Refreshments', amount: 2500, status: 'PAID' },
+  });
+  assert.equal(addedExpense.status, 200);
+  assert.equal(addedExpense.data.finance.totals.totalExpenses, 5500);
+  assert.equal(addedExpense.data.finance.totals.budgetUsedPct, 25);
+
+  const delExpense = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/finance/expenses/${addedExpense.data.expense.id}/delete`,
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(delExpense.status, 200);
+  assert.equal(delExpense.data.finance.totals.totalExpenses, 3000);
 });

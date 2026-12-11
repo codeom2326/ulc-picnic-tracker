@@ -57,6 +57,46 @@ const DEFAULT_FALLBACK_MEMBERS = PICNIC_MEMBERS.map((name, idx) => ({
   status: 'WAITING',
   boardedAt: null,
 }))
+const EXPENSE_CATEGORIES = [
+  { name: 'Transport', color: '#6e1123' },
+  { name: 'Food & Refreshments', color: '#d4a23a' },
+  { name: 'Tickets & Entry', color: '#0f2342' },
+  { name: 'Supplies & Misc', color: '#146c37' },
+  { name: 'Other', color: '#6b7280' },
+]
+const DEFAULT_FINANCE_STATE = {
+  budget: {
+    totalCollection: 19800,
+    targetBudget: 19800,
+    memberCount: 22,
+    updatedAt: null,
+  },
+  expenses: [
+    {
+      id: 'default-1',
+      title: 'Traveller booking payment',
+      category: 'Transport',
+      amount: 3000,
+      status: 'PAID',
+      spentAt: null,
+    },
+  ],
+  totals: {
+    totalCollection: 19800,
+    targetBudget: 19800,
+    totalExpenses: 3000,
+    paidExpenses: 3000,
+    remainingFromCollection: 16800,
+    remainingBudget: 16800,
+    budgetUsedPct: 15.2,
+  },
+}
+
+function formatInr(amount) {
+  const n = Math.round(Number(amount) || 0)
+  const abs = Math.abs(n).toLocaleString('en-IN')
+  return n < 0 ? `-₹${abs}` : `₹${abs}`
+}
 const JAHANIA_COORDS = [19.9794, 86.2693]
 const DEFAULT_CENTER = [20.2961, 85.8245]
 
@@ -243,6 +283,17 @@ export default function App() {
   const attSendingRef = useRef(false)
   const [attBusyId, setAttBusyId] = useState(null)
   const skipLatestSyncRef = useRef(false)
+  const [finance, setFinance] = useState(DEFAULT_FINANCE_STATE)
+  const [budgetCollectionDraft, setBudgetCollectionDraft] = useState('19800')
+  const [budgetTargetDraft, setBudgetTargetDraft] = useState('19800')
+  const [budgetMembersDraft, setBudgetMembersDraft] = useState('22')
+  const budgetDirtyRef = useRef(false)
+  const [expTitleDraft, setExpTitleDraft] = useState('')
+  const [expCategoryDraft, setExpCategoryDraft] = useState('Food & Refreshments')
+  const [expAmountDraft, setExpAmountDraft] = useState('')
+  const [expStatusDraft, setExpStatusDraft] = useState('PAID')
+  const [financeBusy, setFinanceBusy] = useState(false)
+  const financeBusyRef = useRef(false)
   const [overrideToken, setOverrideToken] = useState(null)
   const [newerLiveAvailable, setNewerLiveAvailable] = useState(false)
 
@@ -786,6 +837,37 @@ export default function App() {
     }
   }, [token, mode, adminUnlocked, trip?.publicToken, status, isSharing])
 
+  // Load and refresh picnic collection, budget, and expenses when viewing Admin or Expenses tab
+  useEffect(() => {
+    const viewingExpenses = (token && tokenTab === 'expenses') || (!token && mode === 'expenses')
+    const viewingAdmin = !token && mode === 'admin' && adminUnlocked
+    if (!viewingExpenses && !viewingAdmin) return
+    let active = true
+    async function loadFinance() {
+      if (document.visibilityState === 'hidden') return
+      try {
+        const res = await fetch(`${API}/api/public/finance`, { cache: 'no-store' })
+        if (!res.ok || !active) return
+        const data = await res.json()
+        if (!active || !data?.budget) return
+        setFinance(data)
+        if (!budgetDirtyRef.current) {
+          setBudgetCollectionDraft(String(data.budget.totalCollection ?? 19800))
+          setBudgetTargetDraft(String(data.budget.targetBudget ?? 19800))
+          setBudgetMembersDraft(String(data.budget.memberCount ?? 22))
+        }
+      } catch {
+        // Ignore transient finance fetch errors
+      }
+    }
+    loadFinance()
+    const id = setInterval(loadFinance, 5000)
+    return () => {
+      active = false
+      clearInterval(id)
+    }
+  }, [token, tokenTab, mode, adminUnlocked])
+
   useEffect(
     () => () => {
       stopWatchers()
@@ -1047,6 +1129,90 @@ export default function App() {
     }
   }
 
+  async function saveBudget(e) {
+    e.preventDefault()
+    if (financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/budget`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          totalCollection: Number(budgetCollectionDraft),
+          targetBudget: Number(budgetTargetDraft),
+          memberCount: Number(budgetMembersDraft),
+        }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const updated = await r.json()
+      setFinance(updated)
+      budgetDirtyRef.current = false
+      setBudgetCollectionDraft(String(updated.budget.totalCollection))
+      setBudgetTargetDraft(String(updated.budget.targetBudget))
+      setBudgetMembersDraft(String(updated.budget.memberCount))
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  async function addExpense(e) {
+    e.preventDefault()
+    const title = expTitleDraft.trim()
+    const amount = Number(expAmountDraft)
+    if (!title || !Number.isFinite(amount) || amount <= 0 || financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/expenses`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title,
+          category: expCategoryDraft,
+          amount,
+          status: expStatusDraft,
+        }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      if (data.finance) setFinance(data.finance)
+      setExpTitleDraft('')
+      setExpAmountDraft('')
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  async function deleteExpense(expId) {
+    if (financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/expenses/${expId}/delete`, {
+        method: 'POST',
+        headers,
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      if (data.finance) setFinance(data.finance)
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
   return (
     <>
       <div className="page-bg" aria-hidden="true" />
@@ -1117,7 +1283,7 @@ export default function App() {
       {error && <div className="error">{error}</div>}
       {token ? (
         tokenTab === 'expenses' ? (
-          <CollectionExpensesPanel />
+          <CollectionExpensesPanel finance={finance} />
         ) : !viewerName ? (
           <ViewerNamePrompt
             viewerDraft={viewerDraft}
@@ -1156,7 +1322,7 @@ export default function App() {
           />
         )
       ) : mode === 'expenses' ? (
-        <CollectionExpensesPanel />
+        <CollectionExpensesPanel finance={finance} />
       ) : mode === 'admin' ? (
         !adminUnlocked ? (
           <section className="panel">
@@ -1384,6 +1550,37 @@ export default function App() {
               )}
             </>
           )}
+          <FinanceTrackerPanel
+            finance={finance}
+            isAdmin={true}
+            collectionDraft={budgetCollectionDraft}
+            onCollectionChange={(val) => {
+              budgetDirtyRef.current = true
+              setBudgetCollectionDraft(val)
+            }}
+            targetDraft={budgetTargetDraft}
+            onTargetChange={(val) => {
+              budgetDirtyRef.current = true
+              setBudgetTargetDraft(val)
+            }}
+            membersDraft={budgetMembersDraft}
+            onMembersChange={(val) => {
+              budgetDirtyRef.current = true
+              setBudgetMembersDraft(val)
+            }}
+            onSaveBudget={saveBudget}
+            expTitleDraft={expTitleDraft}
+            onExpTitleChange={setExpTitleDraft}
+            expCategoryDraft={expCategoryDraft}
+            onExpCategoryChange={setExpCategoryDraft}
+            expAmountDraft={expAmountDraft}
+            onExpAmountChange={setExpAmountDraft}
+            expStatusDraft={expStatusDraft}
+            onExpStatusChange={setExpStatusDraft}
+            onAddExpense={addExpense}
+            onDeleteExpense={deleteExpense}
+            busy={financeBusy}
+          />
         </section>
         )
       ) : !viewerName ? (
@@ -1892,46 +2089,330 @@ function AttendanceBoard({
   )
 }
 
-function CollectionExpensesPanel() {
+function FinanceCharts({ finance }) {
+  const totals = finance?.totals || DEFAULT_FINANCE_STATE.totals
+  const expenses = finance?.expenses || []
+  const cap = totals.targetBudget > 0 ? totals.targetBudget : totals.totalCollection
+  const spent = totals.totalExpenses || 0
+  const remaining = Math.max(0, cap - spent)
+  const overBudget = spent > cap ? spent - cap : 0
+  const rawPct = cap > 0 ? (spent / cap) * 100 : 0
+  const clampedPct = Math.min(100, Math.max(0, rawPct))
+
+  const radius = 52
+  const circumference = 2 * Math.PI * radius
+  const spentArc = (clampedPct / 100) * circumference
+
+  const categoryTotals = new Map()
+  for (const exp of expenses) {
+    const cat = exp.category || 'Other'
+    categoryTotals.set(cat, (categoryTotals.get(cat) || 0) + (Number(exp.amount) || 0))
+  }
+  const bars = Array.from(categoryTotals.entries())
+    .map(([name, amount]) => {
+      const preset = EXPENSE_CATEGORIES.find((c) => c.name === name)
+      return {
+        name,
+        amount,
+        color: preset ? preset.color : '#6b7280',
+        pct: spent > 0 ? Math.round((amount / spent) * 100) : 0,
+      }
+    })
+    .sort((a, b) => b.amount - a.amount)
+
+  const maxBar = Math.max(1, ...bars.map((b) => b.amount))
+  const barRowHeight = 38
+  const svgHeight = Math.max(64, bars.length * barRowHeight + 12)
+
+  return (
+    <div className="charts-grid" aria-label="Automatic budget and expense graphs">
+      <div className="chart-card">
+        <div className="chart-title">Budget Utilization Graph</div>
+        <div className="donut-wrap">
+          <svg
+            className="donut-svg"
+            viewBox="0 0 140 140"
+            role="img"
+            aria-label={`Budget utilization ${totals.budgetUsedPct}% used`}
+          >
+            <circle
+              cx="70"
+              cy="70"
+              r={radius}
+              fill="none"
+              stroke="#dcfce7"
+              strokeWidth="18"
+            />
+            <circle
+              cx="70"
+              cy="70"
+              r={radius}
+              fill="none"
+              stroke={overBudget > 0 ? '#dc2626' : '#6e1123'}
+              strokeWidth="18"
+              strokeDasharray={`${spentArc} ${circumference}`}
+              strokeLinecap={clampedPct > 0 && clampedPct < 100 ? 'round' : 'butt'}
+              transform="rotate(-90 70 70)"
+            />
+            <text
+              x="70"
+              y="66"
+              textAnchor="middle"
+              fill="#0f2342"
+              fontSize="20"
+              fontWeight="800"
+              fontFamily="Playfair Display, Georgia, serif"
+            >
+              {Math.round(rawPct * 10) / 10}%
+            </text>
+            <text x="70" y="84" textAnchor="middle" fill="#6b5e4c" fontSize="11" fontWeight="700">
+              {overBudget > 0 ? 'over budget' : 'budget used'}
+            </text>
+          </svg>
+          <div className="donut-legend">
+            <div className="legend-item">
+              <span className="legend-left">
+                <span className="legend-dot" style={{ background: overBudget > 0 ? '#dc2626' : '#6e1123' }} />
+                Expenses
+              </span>
+              <b>{formatInr(spent)}</b>
+            </div>
+            <div className="legend-item">
+              <span className="legend-left">
+                <span className="legend-dot" style={{ background: '#146c37' }} />
+                {overBudget > 0 ? 'Over Budget' : 'Remaining'}
+              </span>
+              <b>{formatInr(overBudget > 0 ? overBudget : remaining)}</b>
+            </div>
+            <div className="legend-item">
+              <span className="legend-left">
+                <span className="legend-dot" style={{ background: '#d4a23a' }} />
+                Collection
+              </span>
+              <b>{formatInr(totals.totalCollection)}</b>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="chart-card">
+        <div className="chart-title">Expenses by Category Graph</div>
+        {bars.length === 0 ? (
+          <small>Add an expense to generate the category breakdown graph.</small>
+        ) : (
+          <svg
+            className="bar-chart-svg"
+            viewBox={`0 0 360 ${svgHeight}`}
+            role="img"
+            aria-label="Expenses breakdown by category bar chart"
+          >
+            {bars.map((bar, idx) => {
+              const y = idx * barRowHeight + 6
+              const width = Math.max(8, Math.round((bar.amount / maxBar) * 200))
+              return (
+                <g key={bar.name} transform={`translate(0, ${y})`}>
+                  <text x="0" y="13" fill="#0f2342" fontSize="11.5" fontWeight="700">
+                    {bar.name}
+                  </text>
+                  <text x="358" y="13" textAnchor="end" fill="#6b5e4c" fontSize="11.5" fontWeight="700">
+                    {formatInr(bar.amount)} ({bar.pct}%)
+                  </text>
+                  <rect x="0" y="19" width="358" height="10" rx="5" fill="#f3ebd8" />
+                  <rect x="0" y="19" width={Math.min(358, Math.round((width / 200) * 358))} height="10" rx="5" fill={bar.color} />
+                </g>
+              )
+            })}
+          </svg>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function FinanceTrackerPanel({
+  finance,
+  isAdmin,
+  collectionDraft,
+  onCollectionChange,
+  targetDraft,
+  onTargetChange,
+  membersDraft,
+  onMembersChange,
+  onSaveBudget,
+  expTitleDraft,
+  onExpTitleChange,
+  expCategoryDraft,
+  onExpCategoryChange,
+  expAmountDraft,
+  onExpAmountChange,
+  expStatusDraft,
+  onExpStatusChange,
+  onAddExpense,
+  onDeleteExpense,
+  busy,
+}) {
+  const budget = finance?.budget || DEFAULT_FINANCE_STATE.budget
+  const totals = finance?.totals || DEFAULT_FINANCE_STATE.totals
+  const expenses = finance?.expenses || []
+
+  return (
+    <div className="share">
+      <b>
+        {isAdmin
+          ? 'Collection, Budget & Expense Tracker (Auto-Graphs)'
+          : 'Collection, Budget & Expenses Overview'}
+      </b>
+      <div className="finance-stats-4" aria-label="Picnic collection and expenses summary">
+        <div className="stat-card">
+          <span className="stat-label">Total Collection</span>
+          <span className="stat-value">{formatInr(totals.totalCollection)}</span>
+          <span className="stat-sub">{budget.memberCount} picnic members</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Planned Budget</span>
+          <span className="stat-value">{formatInr(totals.targetBudget)}</span>
+          <span className="stat-sub">
+            {totals.totalCollection >= totals.targetBudget
+              ? 'Fully funded'
+              : `${formatInr(totals.targetBudget - totals.totalCollection)} short`}
+          </span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Expenses Till Now</span>
+          <span className="stat-value">{formatInr(totals.totalExpenses)}</span>
+          <span className="stat-sub">{totals.budgetUsedPct}% of budget used</span>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Remaining Balance</span>
+          <span className="stat-value">{formatInr(totals.remainingFromCollection)}</span>
+          <span className="stat-sub">from collected fund</span>
+        </div>
+      </div>
+
+      <FinanceCharts finance={finance} />
+
+      {isAdmin && (
+        <>
+          <form className="budget-form-grid" onSubmit={onSaveBudget}>
+            <div className="budget-field">
+              <label htmlFor="budget-collection-input">Total Collection (₹)</label>
+              <input
+                id="budget-collection-input"
+                type="number"
+                min="0"
+                step="1"
+                value={collectionDraft}
+                onChange={(e) => onCollectionChange(e.target.value)}
+                required
+              />
+            </div>
+            <div className="budget-field">
+              <label htmlFor="budget-target-input">Planned Budget (₹)</label>
+              <input
+                id="budget-target-input"
+                type="number"
+                min="0"
+                step="1"
+                value={targetDraft}
+                onChange={(e) => onTargetChange(e.target.value)}
+                required
+              />
+            </div>
+            <div className="budget-field">
+              <label htmlFor="budget-members-input">Members Count</label>
+              <input
+                id="budget-members-input"
+                type="number"
+                min="0"
+                step="1"
+                value={membersDraft}
+                onChange={(e) => onMembersChange(e.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" className="secondary" disabled={busy}>
+              Save Budget
+            </button>
+          </form>
+
+          <form className="inline-form" onSubmit={onAddExpense}>
+            <input
+              type="text"
+              maxLength={160}
+              placeholder="Expense item (e.g., Snacks & Water)"
+              value={expTitleDraft}
+              onChange={(e) => onExpTitleChange(e.target.value)}
+              required
+            />
+            <select value={expCategoryDraft} onChange={(e) => onExpCategoryChange(e.target.value)}>
+              {EXPENSE_CATEGORIES.map((c) => (
+                <option value={c.name} key={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min="1"
+              step="1"
+              placeholder="Amount (₹)"
+              value={expAmountDraft}
+              onChange={(e) => onExpAmountChange(e.target.value)}
+              required
+            />
+            <select value={expStatusDraft} onChange={(e) => onExpStatusChange(e.target.value)}>
+              <option value="PAID">Paid</option>
+              <option value="PLANNED">Planned</option>
+            </select>
+            <button type="submit" className="primary-maroon" disabled={busy}>
+              {busy ? 'Saving…' : '+ Add Expense'}
+            </button>
+          </form>
+        </>
+      )}
+
+      <div className="attendance-list">
+        {expenses.length === 0 ? (
+          <small>No expenses recorded yet.</small>
+        ) : (
+          expenses.map((exp) => (
+            <div className="att-row" key={exp.id}>
+              <div className="att-info">
+                <b>{exp.title}</b>
+                <small>
+                  Category: {exp.category}
+                  {exp.spentAt ? ` · ${new Date(exp.spentAt).toLocaleDateString()}` : ''}
+                </small>
+              </div>
+              <div className="att-actions">
+                <span className={'att-badge ' + (exp.status === 'PAID' ? 'waiting' : 'boarded')}>
+                  {formatInr(exp.amount)} · {exp.status === 'PAID' ? 'Paid' : 'Planned'}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={busy}
+                    onClick={() => onDeleteExpense?.(exp.id)}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CollectionExpensesPanel({ finance }) {
   return (
     <section className="panel">
       <h1>Collection &amp; Expenses</h1>
       <p className="muted">1st Year Advocates&apos; Picnic 2026 · Jahania, Astarang</p>
-      <div className="finance-grid" aria-label="Picnic collection and expenses summary">
-        <div className="stat-card">
-          <span className="stat-label">Total Collection</span>
-          <span className="stat-value">{PICNIC_FUND_SUMMARY.totalCollection}</span>
-          <span className="stat-sub">{PICNIC_MEMBERS.length} picnic members</span>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Expenses Till Now</span>
-          <span className="stat-value">{PICNIC_FUND_SUMMARY.expensesTillNow}</span>
-          <span className="stat-sub">{PICNIC_FUND_SUMMARY.expensesDetail}</span>
-        </div>
-      </div>
-      <div className="share">
-        <b>Summary Breakdown</b>
-        <div className="attendance-list">
-          <div className="att-row">
-            <div className="att-info">
-              <b>Total Collection ({PICNIC_MEMBERS.length} members)</b>
-              <small>Picnic fund collected</small>
-            </div>
-            <div className="att-actions">
-              <span className="att-badge boarded">{PICNIC_FUND_SUMMARY.totalCollection} · Collected</span>
-            </div>
-          </div>
-          <div className="att-row">
-            <div className="att-info">
-              <b>{PICNIC_FUND_SUMMARY.expensesDetail}</b>
-              <small>Expenses till now</small>
-            </div>
-            <div className="att-actions">
-              <span className="att-badge waiting">{PICNIC_FUND_SUMMARY.expensesTillNow} · Paid</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <FinanceTrackerPanel finance={finance} isAdmin={false} />
     </section>
   )
 }

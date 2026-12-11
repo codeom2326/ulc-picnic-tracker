@@ -252,6 +252,88 @@ async function ensureDefaultMembersSeeded(pool, tripId) {
   }
 }
 
+function toExpenseView(row) {
+  return {
+    id: Number(row.id),
+    title: row.title,
+    category: row.category || 'Other',
+    amount: Number(row.amount),
+    status: row.status === 'PLANNED' ? 'PLANNED' : 'PAID',
+    spentAt: row.spent_at,
+  };
+}
+
+async function ensureFinanceInitialized(pool) {
+  await pool.query(
+    `INSERT INTO picnic_budget (id, total_collection, target_budget, member_count, seeded, updated_at)
+     VALUES (1, 19800, 19800, 22, FALSE, NOW())
+     ON CONFLICT (id) DO NOTHING`
+  );
+  const claimRes = await pool.query(
+    `UPDATE picnic_budget
+     SET seeded = TRUE
+     WHERE id = 1 AND seeded = FALSE
+     RETURNING id`
+  );
+  if (claimRes.rowCount === 0) return;
+
+  const existing = await pool.query('SELECT id FROM picnic_expenses LIMIT 1');
+  if (existing.rowCount === 0) {
+    await pool.query(
+      `INSERT INTO picnic_expenses (title, category, amount, status, spent_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       RETURNING *`,
+      ['Traveller booking payment', 'Transport', 3000, 'PAID']
+    );
+  }
+}
+
+async function fetchFinanceState(pool) {
+  await ensureFinanceInitialized(pool);
+  const [budgetRes, expensesRes] = await Promise.all([
+    pool.query('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget WHERE id = 1'),
+    pool.query('SELECT id, title, category, amount, status, spent_at FROM picnic_expenses ORDER BY spent_at DESC, id DESC'),
+  ]);
+  const b = budgetRes.rows[0] || {
+    total_collection: 19800,
+    target_budget: 19800,
+    member_count: 22,
+    updated_at: new Date().toISOString(),
+  };
+  const expenses = expensesRes.rows.map(toExpenseView);
+  const totalCollection = Number(b.total_collection);
+  const targetBudget = Number(b.target_budget);
+  const memberCount = Number(b.member_count);
+  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
+  const paidExpenses = expenses
+    .filter((e) => e.status === 'PAID')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const remainingFromCollection = totalCollection - totalExpenses;
+  const remainingBudget = targetBudget - totalExpenses;
+  const denominator = targetBudget > 0 ? targetBudget : totalCollection;
+  const budgetUsedPct =
+    denominator > 0 ? Math.round(((totalExpenses / denominator) * 100) * 10) / 10 : 0;
+
+  return {
+    budget: {
+      totalCollection,
+      targetBudget,
+      memberCount,
+      updatedAt: b.updated_at,
+    },
+    expenses,
+    totals: {
+      totalCollection,
+      targetBudget,
+      totalExpenses,
+      paidExpenses,
+      remainingFromCollection,
+      remainingBudget,
+      budgetUsedPct,
+    },
+  };
+}
+
 async function fetchTripExtras(pool, tripId) {
   await ensureDefaultMembersSeeded(pool, tripId);
   const [msgRes, attRes] = await Promise.all([
@@ -681,6 +763,71 @@ export function createHandler(deps = {}) {
         const speedKph = body.vel == null ? null : Number(body.vel);
         await saveTripLocation(pool, id, Number(body.lat), Number(body.lon), speedKph);
         return res.status(200).json([]);
+      }
+
+      if (req.method === 'GET' && route === 'public/finance') {
+        const finance = await fetchFinanceState(pool);
+        return res.status(200).json(finance);
+      }
+
+      if (req.method === 'POST' && route === 'admin/finance/budget') {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const body = await readJsonBody(req);
+        const totalCollection = Math.round(Number(body.totalCollection));
+        const targetBudget = Math.round(Number(body.targetBudget));
+        const memberCount = Math.round(Number(body.memberCount));
+        if (
+          !Number.isFinite(totalCollection) || totalCollection < 0 ||
+          !Number.isFinite(targetBudget) || targetBudget < 0 ||
+          !Number.isFinite(memberCount) || memberCount < 0
+        ) {
+          throw new HttpError(400, 'Collection, budget, and member count must be non-negative numbers');
+        }
+        await pool.query(
+          `UPDATE picnic_budget
+           SET total_collection = $1, target_budget = $2, member_count = $3, updated_at = NOW()
+           WHERE id = 1`,
+          [totalCollection, targetBudget, memberCount]
+        );
+        const finance = await fetchFinanceState(pool);
+        return res.status(200).json(finance);
+      }
+
+      if (req.method === 'POST' && route === 'admin/finance/expenses') {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const body = await readJsonBody(req);
+        const title = String(body.title || '').trim().slice(0, 160);
+        const category = String(body.category || 'Transport').trim().slice(0, 64) || 'Other';
+        const amount = Math.round(Number(body.amount));
+        const status = body.status === 'PLANNED' ? 'PLANNED' : 'PAID';
+        if (!title || !Number.isFinite(amount) || amount <= 0) {
+          throw new HttpError(400, 'Expense title and positive amount are required');
+        }
+        const expRes = await pool.query(
+          `INSERT INTO picnic_expenses (title, category, amount, status, spent_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           RETURNING *`,
+          [title, category, amount, status]
+        );
+        const finance = await fetchFinanceState(pool);
+        return res.status(200).json({ expense: toExpenseView(expRes.rows[0]), finance });
+      }
+
+      match = route.match(/^admin\/finance\/expenses\/([^/]+)(?:\/delete)?$/);
+      if ((req.method === 'DELETE' || req.method === 'POST') && match) {
+        checkAdmin(req);
+        const expId = parseTripId(match[1]);
+        const delRes = await pool.query(
+          'DELETE FROM picnic_expenses WHERE id = $1 RETURNING id',
+          [expId]
+        );
+        if (delRes.rowCount === 0) {
+          throw new HttpError(404, 'Expense not found');
+        }
+        const finance = await fetchFinanceState(pool);
+        return res.status(200).json({ ok: true, id: expId, finance });
       }
 
       match = route.match(/^public\/trips\/([^/]+)$/);
