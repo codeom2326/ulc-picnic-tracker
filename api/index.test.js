@@ -277,6 +277,10 @@ function makeFakePool() {
         const total = members.reduce((s, m) => s + m.fee_amount, 0);
         return { rows: [{ total_collection: total, member_count: members.length }], rowCount: 1 };
       }
+      if (normalized.startsWith('SELECT id, name, food_preference FROM picnic_members WHERE id = $1')) {
+        const m = members.find((x) => x.id === params[0]);
+        return { rows: m ? [m] : [], rowCount: m ? 1 : 0 };
+      }
       if (normalized.startsWith('UPDATE picnic_members SET food_preference =')) {
         const [foodPreference, id] = params;
         const m = members.find((x) => x.id === id);
@@ -375,10 +379,12 @@ async function invoke(handler, { method = 'GET', url, headers = {}, body } = {})
 
 test('full trip lifecycle via Vercel API handler', async () => {
   process.env.ADMIN_KEY = 'test-secret';
+  let fakeNowMs = Date.parse('2026-12-11T07:00:00.000Z'); // 12:30 PM IST (before midnight freeze)
   const pool = makeFakePool();
   const handler = createHandler({
     getPool: () => pool,
     ensureSchema: async () => {},
+    now: () => fakeNowMs,
   });
 
   // 1. Health check
@@ -863,7 +869,7 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(delPubMsg.status, 200);
 
-  // 15. Veg / Non-Veg choices via public link endpoint & admin endpoint (no fees exposed publicly)
+  // 15. Veg / Non-Veg choices: editable until tonight midnight, then frozen; tomorrow choices freeze immediately
   const invalidPublicFood = await invoke(handler, {
     method: 'POST',
     url: '/api/index.js?route=public/members/1/food',
@@ -878,19 +884,49 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(pubVeg.status, 200);
   assert.equal(pubVeg.data.member.foodPreference, 'VEG');
+  assert.equal(pubVeg.data.member.foodLocked, false);
   assert.equal(pubVeg.data.member.feeAmount, undefined);
   assert.equal(pubVeg.data.finance.foodSummary.vegCount, 1);
 
-  const pubNonVeg = await invoke(handler, {
+  // Can still edit today before midnight
+  const pubEditBeforeMidnight = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/1/food',
+    body: { foodPreference: 'NON_VEG' },
+  });
+  assert.equal(pubEditBeforeMidnight.status, 200);
+  assert.equal(pubEditBeforeMidnight.data.member.foodPreference, 'NON_VEG');
+  assert.equal(pubEditBeforeMidnight.data.member.foodLocked, false);
+
+  // Advance clock past midnight (2026-12-12 00:00:01 IST)
+  fakeNowMs = Date.parse('2026-12-11T18:30:01.000Z');
+
+  // Existing choice made earlier is now locked
+  const lockedOmEdit = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/1/food',
+    body: { foodPreference: 'VEG' },
+  });
+  assert.equal(lockedOmEdit.status, 403);
+
+  // Tomorrow: member who hasn't chosen yet can choose once, and it freezes immediately
+  const tomorrowFirstChoice = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/2/food',
+    body: { foodPreference: 'VEG' },
+  });
+  assert.equal(tomorrowFirstChoice.status, 200);
+  assert.equal(tomorrowFirstChoice.data.member.foodPreference, 'VEG');
+  assert.equal(tomorrowFirstChoice.data.member.foodLocked, true);
+  assert.equal(tomorrowFirstChoice.data.finance.foodPolicy.freezePassed, true);
+
+  // Immediately trying to change tomorrow's choice fails with 403
+  const tomorrowSecondEdit = await invoke(handler, {
     method: 'POST',
     url: '/api/index.js?route=public/members/2/food',
     body: { foodPreference: 'NON_VEG' },
   });
-  assert.equal(pubNonVeg.status, 200);
-  assert.equal(pubNonVeg.data.member.foodPreference, 'NON_VEG');
-  assert.equal(pubNonVeg.data.finance.foodSummary.vegCount, 1);
-  assert.equal(pubNonVeg.data.finance.foodSummary.nonVegCount, 1);
-  assert.equal(pubNonVeg.data.finance.foodSummary.unsetCount, 20);
+  assert.equal(tomorrowSecondEdit.status, 403);
 
   const adminResetFood = await invoke(handler, {
     method: 'POST',
@@ -899,5 +935,5 @@ test('full trip lifecycle via Vercel API handler', async () => {
     body: { foodPreference: 'UNSET' },
   });
   assert.equal(adminResetFood.status, 200);
-  assert.equal(adminResetFood.data.finance.foodSummary.vegCount, 0);
+  assert.equal(adminResetFood.data.finance.foodSummary.nonVegCount, 0);
 });

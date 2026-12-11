@@ -258,6 +258,16 @@ function formatAgo(isoTime, nowMs) {
   return `${Math.floor(mins / 60)}h ago`
 }
 
+const FOOD_FREEZE_AT_MS = Date.parse('2026-12-11T18:30:00.000Z') // 12:00 AM IST tonight
+
+function isMemberFoodLockedFront(member, foodPolicy, nowMs = Date.now()) {
+  if (member?.foodLocked) return true
+  const pref = member?.foodPreference
+  const hasChoice = pref === 'VEG' || pref === 'NON_VEG'
+  const pastFreeze = Boolean(foodPolicy?.freezePassed) || nowMs >= FOOD_FREEZE_AT_MS
+  return hasChoice && pastFreeze
+}
+
 function formatFoodLabel(pref) {
   if (pref === 'VEG') return '🥗 Veg'
   if (pref === 'NON_VEG') return '🍗 Non-Veg'
@@ -1545,6 +1555,7 @@ export default function App() {
         tokenTab === 'food' ? (
           <FoodChoicePanel
             finance={finance}
+            nowMs={nowMs}
             foodShareUrl={foodShareUrl}
             copiedFood={copiedFood}
             onCopyFoodUrl={copyFoodUrl}
@@ -1599,6 +1610,7 @@ export default function App() {
       ) : mode === 'food' ? (
         <FoodChoicePanel
           finance={finance}
+          nowMs={nowMs}
           foodShareUrl={foodShareUrl}
           copiedFood={copiedFood}
           onCopyFoodUrl={copyFoodUrl}
@@ -3000,6 +3012,7 @@ function FinanceTrackerPanel({
                 </span>
                 <span className={'food-badge ' + foodBadgeClass(m.foodPreference)}>
                   {formatFoodLabel(m.foodPreference)}
+                  {m.foodLocked ? ' 🔒' : ''}
                 </span>
               </div>
             ))}
@@ -3056,6 +3069,7 @@ function CollectionExpensesPanel({
 
 function FoodChoicePanel({
   finance,
+  nowMs,
   foodShareUrl,
   copiedFood,
   onCopyFoodUrl,
@@ -3063,6 +3077,8 @@ function FoodChoicePanel({
   busy,
 }) {
   const publicMembers = finance?.memberNames || DEFAULT_FINANCE_STATE.memberNames
+  const foodPolicy = finance?.foodPolicy
+  const freezePassed = Boolean(foodPolicy?.freezePassed) || nowMs >= FOOD_FREEZE_AT_MS
   const foodSummary = finance?.foodSummary || {
     vegCount: publicMembers.filter((m) => m.foodPreference === 'VEG').length,
     nonVegCount: publicMembers.filter((m) => m.foodPreference === 'NON_VEG').length,
@@ -3073,16 +3089,20 @@ function FoodChoicePanel({
   const [savedNotice, setSavedNotice] = useState('')
 
   const numericMembers = publicMembers.filter((m) => typeof m.id === 'number')
-  const effectiveId = selectedId || (numericMembers[0] ? String(numericMembers[0].id) : '')
+  const firstEditable = numericMembers.find((m) => !isMemberFoodLockedFront(m, foodPolicy, nowMs))
+  const effectiveId =
+    selectedId || (firstEditable ? String(firstEditable.id) : numericMembers[0] ? String(numericMembers[0].id) : '')
+  const selectedMember = numericMembers.find((m) => String(m.id) === effectiveId)
+  const selectedLocked = selectedMember ? isMemberFoodLockedFront(selectedMember, foodPolicy, nowMs) : false
 
   async function handleSaveChoice(e) {
     e.preventDefault()
-    if (!effectiveId) return
+    if (!effectiveId || selectedLocked) return
     const ok = await onSubmitFood?.(effectiveId, selectedFood)
     if (ok) {
-      const target = numericMembers.find((m) => String(m.id) === effectiveId)
+      const lockMsg = freezePassed ? ' (🔒 Frozen immediately)' : ''
       setSavedNotice(
-        `Saved ${formatFoodLabel(selectedFood)} for ${target?.name || 'member'}!`
+        `Saved ${formatFoodLabel(selectedFood)} for ${selectedMember?.name || 'member'}!${lockMsg}`
       )
     }
   }
@@ -3094,6 +3114,11 @@ function FoodChoicePanel({
         Select your name below and tap <b>Veg</b> or <b>Non-Veg</b> so we can arrange meals for
         everyone.
       </p>
+      <div className="coords-card" style={{ marginTop: 10 }}>
+        {freezePassed
+          ? '🔒 Midnight deadline passed: previously submitted choices are frozen and cannot be edited. Any new choice submitted today freezes immediately.'
+          : '⏳ Choices can be edited until 12:00 AM midnight tonight (11 Dec). After midnight, existing choices freeze and any new choice submitted tomorrow freezes immediately.'}
+      </div>
       <div className="telemetry">
         <span className="pill">🥗 {foodSummary.vegCount} Veg</span>
         <span className="pill">🍗 {foodSummary.nonVegCount} Non-Veg</span>
@@ -3120,24 +3145,38 @@ function FoodChoicePanel({
             }}
             required
           >
-            {numericMembers.map((m, idx) => (
-              <option value={String(m.id)} key={m.id}>
-                {idx + 1}. {m.name} ({formatFoodLabel(m.foodPreference)})
-              </option>
-            ))}
+            {numericMembers.map((m, idx) => {
+              const locked = isMemberFoodLockedFront(m, foodPolicy, nowMs)
+              return (
+                <option value={String(m.id)} key={m.id}>
+                  {idx + 1}. {m.name} ({formatFoodLabel(m.foodPreference)}
+                  {locked ? ' · 🔒 Locked' : ''})
+                </option>
+              )
+            })}
           </select>
           <select
             aria-label="Select Veg or Non-Veg"
             value={selectedFood}
             onChange={(e) => setSelectedFood(e.target.value)}
+            disabled={selectedLocked}
           >
             <option value="VEG">🥗 Veg</option>
             <option value="NON_VEG">🍗 Non-Veg</option>
           </select>
-          <button type="submit" className="primary-maroon" disabled={busy || !effectiveId}>
-            {busy ? 'Saving…' : 'Save My Choice'}
+          <button
+            type="submit"
+            className="primary-maroon"
+            disabled={busy || !effectiveId || selectedLocked}
+          >
+            {selectedLocked ? '🔒 Choice Locked' : busy ? 'Saving…' : 'Save My Choice'}
           </button>
         </form>
+        {selectedLocked && (
+          <small style={{ color: '#991b1b', fontWeight: 700 }}>
+            🔒 {selectedMember?.name}&apos;s food choice is frozen and can no longer be edited.
+          </small>
+        )}
         {savedNotice && <small style={{ color: '#146c37', fontWeight: 700 }}>{savedNotice}</small>}
       </div>
       <div className="share">
@@ -3145,40 +3184,58 @@ function FoodChoicePanel({
         <div className="attendance-list">
           {numericMembers.map((m, idx) => {
             const pref = m.foodPreference || 'UNSET'
+            const locked = isMemberFoodLockedFront(m, foodPolicy, nowMs)
             return (
               <div className="att-row" key={m.id}>
                 <div className="att-info">
                   <b>
                     {idx + 1}. {m.name}
                   </b>
-                  <small>Current choice: {formatFoodLabel(pref)}</small>
+                  <small>
+                    Current choice: {formatFoodLabel(pref)}
+                    {locked ? ' · 🔒 Frozen' : ''}
+                  </small>
                 </div>
                 <div className="att-actions">
                   <span className={'food-badge ' + foodBadgeClass(pref)}>
                     {formatFoodLabel(pref)}
                   </span>
-                  <button
-                    type="button"
-                    className={'mini-btn food-choice-btn ' + (pref === 'VEG' ? 'veg-active' : 'secondary')}
-                    disabled={busy}
-                    onClick={async () => {
-                      const ok = await onSubmitFood?.(m.id, 'VEG')
-                      if (ok) setSavedNotice(`Saved 🥗 Veg for ${m.name}!`)
-                    }}
-                  >
-                    🥗 Veg
-                  </button>
-                  <button
-                    type="button"
-                    className={'mini-btn food-choice-btn ' + (pref === 'NON_VEG' ? 'nonveg-active' : 'secondary')}
-                    disabled={busy}
-                    onClick={async () => {
-                      const ok = await onSubmitFood?.(m.id, 'NON_VEG')
-                      if (ok) setSavedNotice(`Saved 🍗 Non-Veg for ${m.name}!`)
-                    }}
-                  >
-                    🍗 Non-Veg
-                  </button>
+                  {locked ? (
+                    <span className="food-badge unset">🔒 Frozen</span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={'mini-btn food-choice-btn ' + (pref === 'VEG' ? 'veg-active' : 'secondary')}
+                        disabled={busy}
+                        onClick={async () => {
+                          const ok = await onSubmitFood?.(m.id, 'VEG')
+                          if (ok) {
+                            setSavedNotice(
+                              `Saved 🥗 Veg for ${m.name}!${freezePassed ? ' (🔒 Frozen immediately)' : ''}`
+                            )
+                          }
+                        }}
+                      >
+                        🥗 Veg
+                      </button>
+                      <button
+                        type="button"
+                        className={'mini-btn food-choice-btn ' + (pref === 'NON_VEG' ? 'nonveg-active' : 'secondary')}
+                        disabled={busy}
+                        onClick={async () => {
+                          const ok = await onSubmitFood?.(m.id, 'NON_VEG')
+                          if (ok) {
+                            setSavedNotice(
+                              `Saved 🍗 Non-Veg for ${m.name}!${freezePassed ? ' (🔒 Frozen immediately)' : ''}`
+                            )
+                          }
+                        }}
+                      >
+                        🍗 Non-Veg
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )

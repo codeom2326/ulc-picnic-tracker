@@ -263,6 +263,9 @@ function toExpenseView(row) {
   };
 }
 
+const FOOD_FREEZE_AT_ISO = '2026-12-11T18:30:00.000Z';
+const FOOD_FREEZE_AT_MS = Date.parse(FOOD_FREEZE_AT_ISO);
+
 function normalizeFoodPreference(raw) {
   const val = String(raw || '').trim().toUpperCase();
   if (val === 'VEG') return 'VEG';
@@ -270,12 +273,19 @@ function normalizeFoodPreference(raw) {
   return 'UNSET';
 }
 
-function toMemberView(row) {
+function isMemberFoodLocked(foodPreference, nowMs = Date.now()) {
+  const pref = normalizeFoodPreference(foodPreference);
+  return (pref === 'VEG' || pref === 'NON_VEG') && nowMs >= FOOD_FREEZE_AT_MS;
+}
+
+function toMemberView(row, nowMs = Date.now()) {
+  const foodPreference = normalizeFoodPreference(row.food_preference);
   return {
     id: Number(row.id),
     name: row.name,
     feeAmount: Number(row.fee_amount || 0),
-    foodPreference: normalizeFoodPreference(row.food_preference),
+    foodPreference,
+    foodLocked: isMemberFoodLocked(foodPreference, nowMs),
     updatedAt: row.updated_at,
     createdAt: row.created_at,
   };
@@ -340,7 +350,7 @@ async function syncBudgetTotalsFromMembers(pool) {
   );
 }
 
-async function fetchFinanceState(pool, { includeMembers = false } = {}) {
+async function fetchFinanceState(pool, { includeMembers = false, nowMs = Date.now() } = {}) {
   await ensureFinanceInitialized(pool);
   const [budgetRes, expensesRes, membersRes] = await Promise.all([
     pool.query('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget WHERE id = 1'),
@@ -367,12 +377,16 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   const budgetUsedPct =
     denominator > 0 ? Math.round(((totalExpenses / denominator) * 100) * 10) / 10 : 0;
 
-  const memberNames = membersRes.rows.map((r) => ({
-    id: Number(r.id),
-    name: r.name,
-    foodPreference: normalizeFoodPreference(r.food_preference),
-    addedAt: r.created_at,
-  }));
+  const memberNames = membersRes.rows.map((r) => {
+    const foodPreference = normalizeFoodPreference(r.food_preference);
+    return {
+      id: Number(r.id),
+      name: r.name,
+      foodPreference,
+      foodLocked: isMemberFoodLocked(foodPreference, nowMs),
+      addedAt: r.created_at,
+    };
+  });
   const vegCount = memberNames.filter((m) => m.foodPreference === 'VEG').length;
   const nonVegCount = memberNames.filter((m) => m.foodPreference === 'NON_VEG').length;
   const unsetCount = memberNames.length - vegCount - nonVegCount;
@@ -391,6 +405,10 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
       nonVegCount,
       unsetCount,
     },
+    foodPolicy: {
+      freezeAt: FOOD_FREEZE_AT_ISO,
+      freezePassed: nowMs >= FOOD_FREEZE_AT_MS,
+    },
     totals: {
       totalCollection,
       targetBudget,
@@ -402,7 +420,7 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
     },
   };
   if (includeMembers) {
-    state.members = membersRes.rows.map(toMemberView);
+    state.members = membersRes.rows.map((r) => toMemberView(r, nowMs));
   }
   return state;
 }
@@ -477,6 +495,7 @@ function parseTripId(rawId) {
 export function createHandler(deps = {}) {
   const resolvePool = deps.getPool || getPool;
   const initSchema = deps.ensureSchema || ensureSchema;
+  const getNowMs = deps.now || (() => Date.now());
 
   return async function handler(req, res) {
     setCorsHeaders(req, res);
@@ -881,13 +900,13 @@ export function createHandler(deps = {}) {
       }
 
       if (req.method === 'GET' && route === 'public/finance') {
-        const finance = await fetchFinanceState(pool, { includeMembers: false });
+        const finance = await fetchFinanceState(pool, { includeMembers: false, nowMs: getNowMs() });
         return res.status(200).json(finance);
       }
 
       if (req.method === 'GET' && route === 'admin/finance') {
         checkAdmin(req);
-        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        const finance = await fetchFinanceState(pool, { includeMembers: true, nowMs: getNowMs() });
         return res.status(200).json(finance);
       }
 
@@ -967,6 +986,17 @@ export function createHandler(deps = {}) {
         if (foodPreference === 'UNSET') {
           throw new HttpError(400, 'Please choose Veg or Non-Veg');
         }
+        const existingRes = await pool.query(
+          'SELECT id, name, food_preference FROM picnic_members WHERE id = $1',
+          [memberId]
+        );
+        if (existingRes.rowCount === 0) {
+          throw new HttpError(404, 'Member not found');
+        }
+        const nowMs = getNowMs();
+        if (isMemberFoodLocked(existingRes.rows[0].food_preference, nowMs)) {
+          throw new HttpError(403, 'Food choice is frozen and can no longer be edited.');
+        }
         const updRes = await pool.query(
           `UPDATE picnic_members
            SET food_preference = $1, updated_at = NOW()
@@ -974,16 +1004,15 @@ export function createHandler(deps = {}) {
            RETURNING id, name, food_preference, created_at`,
           [foodPreference, memberId]
         );
-        if (updRes.rowCount === 0) {
-          throw new HttpError(404, 'Member not found');
-        }
         const row = updRes.rows[0];
-        const finance = await fetchFinanceState(pool, { includeMembers: false });
+        const savedPref = normalizeFoodPreference(row.food_preference);
+        const finance = await fetchFinanceState(pool, { includeMembers: false, nowMs });
         return res.status(200).json({
           member: {
             id: Number(row.id),
             name: row.name,
-            foodPreference: normalizeFoodPreference(row.food_preference),
+            foodPreference: savedPref,
+            foodLocked: isMemberFoodLocked(savedPref, nowMs),
             addedAt: row.created_at,
           },
           finance,
