@@ -604,6 +604,13 @@ export default function App() {
           tripData = await tripRes.json()
           locData = locRes.ok ? await parseJsonSafe(locRes) : null
         } else if (liveRes.status === 404 && activeToken === 'active') {
+          try {
+            const msgRes = await fetch(`${API}/api/public/messages`, { cache: 'no-store' })
+            if (msgRes.ok && active) {
+              const msgData = await msgRes.json()
+              if (Array.isArray(msgData.messages)) setMessages(msgData.messages)
+            }
+          } catch {}
           if (active) {
             setPreviewTrip(null)
             setPreviewUnavailable(true)
@@ -750,7 +757,7 @@ export default function App() {
 
   // Poll viewers, messages, comments, and boarding attendance for Admin control room
   useEffect(() => {
-    if (token || !adminUnlocked || !trip?.id || !adminKey) {
+    if (token || !adminUnlocked || !adminKey) {
       setViewersInfo({ total: 0, activeCount: 0, viewers: [] })
       return
     }
@@ -758,6 +765,15 @@ export default function App() {
     async function pollAdminExtras() {
       if (document.visibilityState === 'hidden') return
       try {
+        if (!trip?.id) {
+          setViewersInfo({ total: 0, activeCount: 0, viewers: [] })
+          const msgRes = await fetch(`${API}/api/public/messages`, { cache: 'no-store' })
+          if (msgRes.ok && active) {
+            const msgData = await msgRes.json()
+            if (Array.isArray(msgData.messages)) setMessages(msgData.messages)
+          }
+          return
+        }
         const [vRes, dRes] = await Promise.all([
           fetch(`${API}/api/admin/trips/${trip.id}/viewers`, {
             headers: { 'X-Admin-Key': adminKey },
@@ -1001,11 +1017,14 @@ export default function App() {
   async function postAdminMessage(e) {
     e.preventDefault()
     const body = msgDraft.trim()
-    if (!trip?.id || !body || msgSendingRef.current) return
+    if (!body || msgSendingRef.current) return
     msgSendingRef.current = true
     setMsgSending(true)
     try {
-      const r = await fetch(`${API}/api/admin/trips/${trip.id}/messages`, {
+      const endpoint = trip?.id
+        ? `${API}/api/admin/trips/${trip.id}/messages`
+        : `${API}/api/admin/messages`
+      const r = await fetch(endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify({ body, authorName: 'Trip Admin' }),
@@ -1024,9 +1043,8 @@ export default function App() {
   }
 
   async function deleteMessage(msgId) {
-    if (!trip?.id) return
     try {
-      const r = await fetch(`${API}/api/admin/trips/${trip.id}/messages/${msgId}/delete`, {
+      const r = await fetch(`${API}/api/admin/messages/${msgId}/delete`, {
         method: 'POST',
         headers,
       })
@@ -1040,16 +1058,26 @@ export default function App() {
   async function postParticipantComment(text) {
     const targetToken = activeToken || displayTrip?.publicToken
     const body = text.trim()
-    if (!targetToken || !viewerName || !body) return false
+    if (!viewerName || !body) return false
     try {
-      const r = await fetch(
-        `${API}/api/public/trips/${encodeURIComponent(targetToken)}/messages`,
-        {
+      let r = null
+      if (targetToken && targetToken !== 'active') {
+        r = await fetch(
+          `${API}/api/public/trips/${encodeURIComponent(targetToken)}/messages`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ authorName: viewerName, body }),
+          }
+        )
+      }
+      if (!r || r.status === 404) {
+        r = await fetch(`${API}/api/public/messages`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ authorName: viewerName, body }),
-        }
-      )
+        })
+      }
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const created = await r.json()
       setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]))
@@ -1491,9 +1519,21 @@ export default function App() {
           </div>
           <p className="muted">Create the trip, then start GPS sharing from this phone.</p>
           {!trip ? (
-            <button className="primary-maroon" disabled={busy} onClick={createTrip}>
-              {busy ? 'Creating…' : 'Create ULC → Jahania trip'}
-            </button>
+            <>
+              <button className="primary-maroon" disabled={busy} onClick={createTrip}>
+                {busy ? 'Creating…' : 'Create ULC → Jahania trip'}
+              </button>
+              <TripFeed
+                messages={messages}
+                nowMs={nowMs}
+                isAdmin={true}
+                draft={msgDraft}
+                onDraftChange={setMsgDraft}
+                onSubmit={postAdminMessage}
+                onDelete={deleteMessage}
+                sending={msgSending}
+              />
+            </>
           ) : (
             <>
               <div className="trip">
@@ -1718,6 +1758,11 @@ export default function App() {
               your shared <code>/track/...</code> link) and the live bus location will appear here
               automatically.
             </p>
+            <FallbackCommentBox
+              messages={messages}
+              nowMs={nowMs}
+              onPostComment={postParticipantComment}
+            />
             <AttendanceBoard attendance={DEFAULT_FALLBACK_MEMBERS} isAdmin={false} />
           </section>
         ) : (
@@ -1938,6 +1983,38 @@ function ParticipantPanel({
       />
       <AttendanceBoard attendance={attendance} isAdmin={false} />
     </section>
+  )
+}
+
+function FallbackCommentBox({ messages, nowMs, onPostComment }) {
+  const [commentDraft, setCommentDraft] = useState('')
+  const [commentSending, setCommentSending] = useState(false)
+  const commentSendingRef = useRef(false)
+
+  async function handleCommentSubmit(e) {
+    e.preventDefault()
+    if (!commentDraft.trim() || commentSendingRef.current) return
+    commentSendingRef.current = true
+    setCommentSending(true)
+    try {
+      const ok = await onPostComment?.(commentDraft)
+      if (ok) setCommentDraft('')
+    } finally {
+      commentSendingRef.current = false
+      setCommentSending(false)
+    }
+  }
+
+  return (
+    <TripFeed
+      messages={messages}
+      nowMs={nowMs}
+      isAdmin={false}
+      draft={commentDraft}
+      onDraftChange={setCommentDraft}
+      onSubmit={handleCommentSubmit}
+      sending={commentSending}
+    />
   )
 }
 

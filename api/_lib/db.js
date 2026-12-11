@@ -105,12 +105,16 @@ export async function ensureSchema(dbPool = getPool()) {
       await dbPool.query(`
         CREATE TABLE IF NOT EXISTS trip_messages (
           id BIGSERIAL PRIMARY KEY,
-          trip_id BIGINT NOT NULL REFERENCES picnic_trips(id) ON DELETE CASCADE,
+          trip_id BIGINT REFERENCES picnic_trips(id) ON DELETE CASCADE,
           author_name VARCHAR(120) NOT NULL,
           author_role VARCHAR(32) NOT NULL DEFAULT 'participant',
           body TEXT NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+      `);
+      await dbPool.query(`
+        ALTER TABLE trip_messages
+        ALTER COLUMN trip_id DROP NOT NULL;
       `);
       await dbPool.query(`
         CREATE INDEX IF NOT EXISTS idx_trip_messages_created

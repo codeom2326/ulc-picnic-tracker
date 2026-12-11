@@ -388,21 +388,31 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   return state;
 }
 
+async function fetchRecentMessages(pool) {
+  const msgRes = await pool.query(
+    `SELECT id, trip_id, author_name, author_role, body, created_at
+     FROM (
+       SELECT id, trip_id, author_name, author_role, body, created_at
+       FROM trip_messages
+       ORDER BY created_at DESC, id DESC
+       LIMIT 50
+     ) recent
+     ORDER BY created_at ASC, id ASC`
+  );
+  return msgRes.rows.map(toMessageView);
+}
+
+async function resolveOptionalLatestTripId(pool) {
+  const latestRes = await pool.query(
+    `SELECT id FROM picnic_trips ORDER BY (status = 'LIVE') DESC, id DESC LIMIT 1`
+  );
+  return latestRes.rowCount > 0 ? latestRes.rows[0].id : null;
+}
+
 async function fetchTripExtras(pool, tripId) {
   await ensureDefaultMembersSeeded(pool, tripId);
-  const [msgRes, attRes] = await Promise.all([
-    pool.query(
-      `SELECT id, trip_id, author_name, author_role, body, created_at
-       FROM (
-         SELECT id, trip_id, author_name, author_role, body, created_at
-         FROM trip_messages
-         WHERE trip_id = $1
-         ORDER BY created_at DESC, id DESC
-         LIMIT 50
-       ) recent
-       ORDER BY created_at ASC, id ASC`,
-      [tripId]
-    ),
+  const [messages, attRes] = await Promise.all([
+    fetchRecentMessages(pool),
     pool.query(
       `SELECT id, trip_id, student_name, pickup_point, status, boarded_at, created_at
        FROM trip_attendance
@@ -412,7 +422,7 @@ async function fetchTripExtras(pool, tripId) {
     ),
   ]);
   return {
-    messages: msgRes.rows.map(toMessageView),
+    messages,
     attendance: attRes.rows.map(toAttendanceView),
   };
 }
@@ -637,11 +647,43 @@ export function createHandler(deps = {}) {
       match = route.match(/^admin\/trips\/([^/]+)\/messages\/([^/]+)(?:\/delete)?$/);
       if ((req.method === 'DELETE' || req.method === 'POST') && match) {
         checkAdmin(req);
-        const id = parseTripId(match[1]);
+        parseTripId(match[1]);
         const msgId = parseTripId(match[2]);
         const delRes = await pool.query(
-          'DELETE FROM trip_messages WHERE id = $1 AND trip_id = $2 RETURNING id',
-          [msgId, id]
+          'DELETE FROM trip_messages WHERE id = $1 RETURNING id',
+          [msgId]
+        );
+        if (delRes.rowCount === 0) {
+          throw new HttpError(404, 'Message not found');
+        }
+        return res.status(200).json({ ok: true, id: msgId });
+      }
+
+      if (req.method === 'POST' && route === 'admin/messages') {
+        checkAdmin(req);
+        const body = await readJsonBody(req);
+        const messageText = String(body.body || '').trim().slice(0, 500);
+        const authorName = String(body.authorName || 'Trip Admin').trim().slice(0, 120) || 'Trip Admin';
+        if (!messageText) {
+          throw new HttpError(400, 'Message cannot be empty');
+        }
+        const linkedTripId = await resolveOptionalLatestTripId(pool);
+        const msgRes = await pool.query(
+          `INSERT INTO trip_messages (trip_id, author_name, author_role, body, created_at)
+           VALUES ($1, $2, 'admin', $3, NOW())
+           RETURNING *`,
+          [linkedTripId, authorName, messageText]
+        );
+        return res.status(200).json(toMessageView(msgRes.rows[0]));
+      }
+
+      match = route.match(/^admin\/messages\/([^/]+)(?:\/delete)?$/);
+      if ((req.method === 'DELETE' || req.method === 'POST') && match) {
+        checkAdmin(req);
+        const msgId = parseTripId(match[1]);
+        const delRes = await pool.query(
+          'DELETE FROM trip_messages WHERE id = $1 RETURNING id',
+          [msgId]
         );
         if (delRes.rowCount === 0) {
           throw new HttpError(404, 'Message not found');
@@ -985,6 +1027,28 @@ export function createHandler(deps = {}) {
         }
         const finance = await fetchFinanceState(pool, { includeMembers: true });
         return res.status(200).json({ ok: true, id: expId, finance });
+      }
+
+      if (req.method === 'GET' && route === 'public/messages') {
+        const messages = await fetchRecentMessages(pool);
+        return res.status(200).json({ messages });
+      }
+
+      if (req.method === 'POST' && route === 'public/messages') {
+        const body = await readJsonBody(req);
+        const authorName = String(body.authorName || '').trim().slice(0, 120);
+        const messageText = String(body.body || '').trim().slice(0, 500);
+        if (!authorName || !messageText) {
+          throw new HttpError(400, 'Name and comment are required');
+        }
+        const linkedTripId = await resolveOptionalLatestTripId(pool);
+        const msgRes = await pool.query(
+          `INSERT INTO trip_messages (trip_id, author_name, author_role, body, created_at)
+           VALUES ($1, $2, 'participant', $3, NOW())
+           RETURNING *`,
+          [linkedTripId, authorName, messageText]
+        );
+        return res.status(200).json(toMessageView(msgRes.rows[0]));
       }
 
       match = route.match(/^public\/trips\/([^/]+)$/);

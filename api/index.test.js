@@ -117,11 +117,11 @@ function makeFakePool() {
         return { rows: [row], rowCount: 1 };
       }
       if (normalized.startsWith('SELECT id, trip_id, author_name, author_role, body, created_at FROM (')) {
-        const rows = messages.filter((m) => m.trip_id === params[0]).slice(-50);
+        const rows = messages.slice(-50);
         return { rows, rowCount: rows.length };
       }
       if (normalized.startsWith('DELETE FROM trip_messages')) {
-        const idx = messages.findIndex((m) => m.id === params[0] && m.trip_id === params[1]);
+        const idx = messages.findIndex((m) => m.id === params[0]);
         if (idx === -1) return { rows: [], rowCount: 0 };
         const [removed] = messages.splice(idx, 1);
         return { rows: [{ id: removed.id }], rowCount: 1 };
@@ -824,4 +824,33 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(deletedMemberFee.status, 200);
   assert.equal(deletedMemberFee.data.finance.members.length, 22);
   assert.equal(deletedMemberFee.data.finance.totals.totalCollection, 19800);
+
+  // 14. Global event-wide messaging works even when no trip is LIVE or across different trips
+  const pubPostedMsg = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/messages',
+    body: { authorName: 'Smita', body: 'Where is the bus right now?' },
+  });
+  assert.equal(pubPostedMsg.status, 200);
+  assert.equal(pubPostedMsg.data.authorRole, 'participant');
+
+  const pubMessagesList = await invoke(handler, {
+    url: '/api/index.js?route=public/messages',
+  });
+  assert.equal(pubMessagesList.status, 200);
+  assert.ok(pubMessagesList.data.messages.some((m) => m.body === 'Where is the bus right now?'));
+
+  const newTripDetails = await invoke(handler, {
+    url: `/api/index.js?route=admin/trips/${sId}/details`,
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(newTripDetails.status, 200);
+  assert.ok(newTripDetails.data.messages.some((m) => m.body === 'Where is the bus right now?'));
+
+  const delPubMsg = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/messages/${pubPostedMsg.data.id}/delete`,
+    headers: { 'x-admin-key': 'Krish@2008' },
+  });
+  assert.equal(delPubMsg.status, 200);
 });
