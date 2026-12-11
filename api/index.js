@@ -334,16 +334,11 @@ async function syncBudgetTotalsFromMembers(pool) {
 
 async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   await ensureFinanceInitialized(pool);
-  const queries = [
+  const [budgetRes, expensesRes, membersRes] = await Promise.all([
     pool.query('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget WHERE id = 1'),
     pool.query('SELECT id, title, category, amount, status, spent_at FROM picnic_expenses ORDER BY spent_at DESC, id DESC'),
-  ];
-  if (includeMembers) {
-    queries.push(
-      pool.query('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members ORDER BY id ASC')
-    );
-  }
-  const [budgetRes, expensesRes, membersRes] = await Promise.all(queries);
+    pool.query('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members ORDER BY id ASC'),
+  ]);
   const b = budgetRes.rows[0] || {
     total_collection: 19800,
     target_budget: 19800,
@@ -372,6 +367,11 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
       updatedAt: b.updated_at,
     },
     expenses,
+    memberNames: membersRes.rows.map((r) => ({
+      id: Number(r.id),
+      name: r.name,
+      addedAt: r.created_at,
+    })),
     totals: {
       totalCollection,
       targetBudget,

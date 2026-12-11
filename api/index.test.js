@@ -781,9 +781,12 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.equal(delExpense.status, 200);
   assert.equal(delExpense.data.finance.totals.totalExpenses, 3000);
 
-  // 13. Admin member fee register (not exposed publicly)
+  // 13. Admin member fee register (not exposed publicly; public only exposes memberNames without fee)
   const pubAfter = await invoke(handler, { url: '/api/index.js?route=public/finance' });
   assert.equal(pubAfter.data.members, undefined);
+  assert.equal(pubAfter.data.memberNames.length, 22);
+  assert.equal(pubAfter.data.memberNames[0].name, 'Om');
+  assert.equal(pubAfter.data.memberNames[0].feeAmount, undefined);
 
   const adminFinanceRes = await invoke(handler, {
     url: '/api/index.js?route=admin/finance',

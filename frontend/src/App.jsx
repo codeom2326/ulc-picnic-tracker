@@ -81,6 +81,7 @@ const DEFAULT_FINANCE_STATE = {
       spentAt: null,
     },
   ],
+  memberNames: PICNIC_MEMBERS.map((name, idx) => ({ id: `member-${idx + 1}`, name, addedAt: null })),
   totals: {
     totalCollection: 19800,
     targetBudget: 19800,
@@ -96,6 +97,15 @@ function formatInr(amount) {
   const n = Math.round(Number(amount) || 0)
   const abs = Math.abs(n).toLocaleString('en-IN')
   return n < 0 ? `-₹${abs}` : `₹${abs}`
+}
+
+function formatDateLabel(iso) {
+  if (!iso) return ''
+  return new Date(iso).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
 }
 const JAHANIA_COORDS = [19.9794, 86.2693]
 const DEFAULT_CENTER = [20.2961, 85.8245]
@@ -1350,7 +1360,7 @@ export default function App() {
               setError('')
             }}
           >
-            Collection &amp; Expenses
+            Collection &amp; Members
           </button>
         </nav>
       ) : (
@@ -1380,7 +1390,7 @@ export default function App() {
               setError('')
             }}
           >
-            Collection &amp; Expenses
+            Collection &amp; Members
           </button>
         </nav>
       )}
@@ -2503,6 +2513,8 @@ function FinanceTrackerPanel({
   const totals = finance?.totals || DEFAULT_FINANCE_STATE.totals
   const expenses = finance?.expenses || []
   const members = finance?.members || []
+  const publicMembers = finance?.memberNames || DEFAULT_FINANCE_STATE.memberNames
+  const collectionDateText = formatDateLabel(budget.updatedAt)
 
   return (
     <div className="share">
@@ -2515,7 +2527,10 @@ function FinanceTrackerPanel({
         <div className="stat-card">
           <span className="stat-label">Total Collection</span>
           <span className="stat-value">{formatInr(totals.totalCollection)}</span>
-          <span className="stat-sub">{budget.memberCount} picnic members</span>
+          <span className="stat-sub">
+            {budget.memberCount} members
+            {collectionDateText ? ` · Date: ${collectionDateText}` : ''}
+          </span>
         </div>
         <div className="stat-card">
           <span className="stat-label">Planned Budget</span>
@@ -2630,7 +2645,7 @@ function FinanceTrackerPanel({
                 <b>{exp.title}</b>
                 <small>
                   Category: {exp.category}
-                  {exp.spentAt ? ` · ${new Date(exp.spentAt).toLocaleDateString()}` : ''}
+                  {exp.spentAt ? ` · Date: ${formatDateLabel(exp.spentAt)}` : ''}
                 </small>
               </div>
               <div className="att-actions">
@@ -2653,6 +2668,21 @@ function FinanceTrackerPanel({
         )}
       </div>
 
+      {!isAdmin && (
+        <div className="share" style={{ marginTop: 14, marginBottom: 0 }}>
+          <b>Total Picnic Members ({publicMembers.length})</b>
+          <small>Registered picnic participants (individual payments are private to Admin).</small>
+          <div className="members-name-grid">
+            {publicMembers.map((m, idx) => (
+              <div className="member-name-card" key={m.id}>
+                <span className="member-num">{idx + 1}</span>
+                <span>{m.name}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {isAdmin && (
         <AdminMembersFeeSection
           members={members}
@@ -2673,7 +2703,7 @@ function FinanceTrackerPanel({
 function CollectionExpensesPanel({ finance }) {
   return (
     <section className="panel">
-      <h1>Collection &amp; Expenses</h1>
+      <h1>Collection, Members &amp; Expenses</h1>
       <p className="muted">1st Year Advocates&apos; Picnic 2026 · Jahania, Astarang</p>
       <FinanceTrackerPanel finance={finance} isAdmin={false} />
     </section>

@@ -904,6 +904,39 @@ button.active {
   font-weight: 700;
 }
 
+.members-name-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.member-name-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.member-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(212, 162, 58, 0.22);
+  color: var(--maroon);
+  font-size: 11px;
+  font-weight: 800;
+}
+
 .coords-card {
   margin-top: 14px;
   padding: 12px 15px;
