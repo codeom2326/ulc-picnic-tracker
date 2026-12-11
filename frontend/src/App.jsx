@@ -81,7 +81,17 @@ const DEFAULT_FINANCE_STATE = {
       spentAt: null,
     },
   ],
-  memberNames: PICNIC_MEMBERS.map((name, idx) => ({ id: `member-${idx + 1}`, name, addedAt: null })),
+  memberNames: PICNIC_MEMBERS.map((name, idx) => ({
+    id: `member-${idx + 1}`,
+    name,
+    foodPreference: 'UNSET',
+    addedAt: null,
+  })),
+  foodSummary: {
+    vegCount: 0,
+    nonVegCount: 0,
+    unsetCount: PICNIC_MEMBERS.length,
+  },
   totals: {
     totalCollection: 19800,
     targetBudget: 19800,
@@ -248,9 +258,22 @@ function formatAgo(isoTime, nowMs) {
   return `${Math.floor(mins / 60)}h ago`
 }
 
+function formatFoodLabel(pref) {
+  if (pref === 'VEG') return '🥗 Veg'
+  if (pref === 'NON_VEG') return '🍗 Non-Veg'
+  return 'Not chosen'
+}
+
+function foodBadgeClass(pref) {
+  if (pref === 'VEG') return 'veg'
+  if (pref === 'NON_VEG') return 'nonveg'
+  return 'unset'
+}
+
 export default function App() {
+  const isFoodRoute = location.pathname === '/food' || location.pathname.startsWith('/food/')
   const token = location.pathname.startsWith('/track/') ? location.pathname.split('/')[2] : null
-  const [mode, setMode] = useState(token ? 'participant' : 'admin')
+  const [mode, setMode] = useState(isFoodRoute ? 'food' : token ? 'participant' : 'admin')
   const [tokenTab, setTokenTab] = useState('live')
   const [adminKey, setAdminKey] = useState(
     () => ENV_ADMIN_KEY || sessionStorage.getItem('ulc_admin_key') || ''
@@ -304,6 +327,8 @@ export default function App() {
   const [expStatusDraft, setExpStatusDraft] = useState('PAID')
   const [memberNameDraft, setMemberNameDraft] = useState('')
   const [memberFeeDraft, setMemberFeeDraft] = useState('900')
+  const [memberFoodDraft, setMemberFoodDraft] = useState('UNSET')
+  const [copiedFood, setCopiedFood] = useState(false)
   const [financeBusy, setFinanceBusy] = useState(false)
   const financeBusyRef = useRef(false)
   const [overrideToken, setOverrideToken] = useState(null)
@@ -867,7 +892,9 @@ export default function App() {
 
   // Load and refresh picnic collection, budget, expenses (and members+fees in Admin)
   useEffect(() => {
-    const viewingExpenses = (token && tokenTab === 'expenses') || (!token && mode === 'expenses')
+    const viewingExpenses =
+      (token && (tokenTab === 'expenses' || tokenTab === 'food')) ||
+      (!token && (mode === 'expenses' || mode === 'food'))
     const viewingAdmin = !token && mode === 'admin' && adminUnlocked && Boolean(adminKey)
     if (!viewingExpenses && !viewingAdmin) return
     let active = true
@@ -910,6 +937,7 @@ export default function App() {
   )
 
   const shareUrl = trip ? `${location.origin}/track/${trip.publicToken}` : ''
+  const foodShareUrl = `${location.origin}/food`
   const apiOrigin = API || location.origin
   const bgUrl = trip && adminKey
     ? `${apiOrigin}/api/bg/${bgApp}/${trip.id}/${encodeURIComponent(adminKey)}`
@@ -1012,6 +1040,21 @@ export default function App() {
     navigator.clipboard.writeText(bgUrl)
     setCopiedBg(true)
     setTimeout(() => setCopiedBg(false), 2000)
+  }
+
+  function copyFoodUrl() {
+    navigator.clipboard.writeText(foodShareUrl)
+    setCopiedFood(true)
+    setTimeout(() => setCopiedFood(false), 2000)
+  }
+
+  function openFoodPage() {
+    if (token) {
+      setTokenTab('food')
+    } else {
+      setMode('food')
+    }
+    setError('')
   }
 
   async function postAdminMessage(e) {
@@ -1293,13 +1336,14 @@ export default function App() {
       const r = await fetch(`${API}/api/admin/finance/members`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ name, feeAmount }),
+        body: JSON.stringify({ name, feeAmount, foodPreference: memberFoodDraft }),
       })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const data = await r.json()
       applyUpdatedFinance(data.finance)
       setMemberNameDraft('')
       setMemberFeeDraft('900')
+      setMemberFoodDraft('UNSET')
       setError('')
       await refreshCurrentTripDetails()
     } catch (err) {
@@ -1355,6 +1399,52 @@ export default function App() {
     }
   }
 
+  async function adminUpdateMemberFood(memberId, foodPreference) {
+    if (financeBusyRef.current) return
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/admin/finance/members/${memberId}/food`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ foodPreference }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      applyUpdatedFinance(data.finance)
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
+  async function publicUpdateMemberFood(memberId, foodPreference) {
+    if (financeBusyRef.current) return false
+    financeBusyRef.current = true
+    setFinanceBusy(true)
+    try {
+      const r = await fetch(`${API}/api/public/members/${memberId}/food`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ foodPreference }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      if (data.finance) setFinance(data.finance)
+      setError('')
+      return true
+    } catch (err) {
+      setError(err.message)
+      return false
+    } finally {
+      financeBusyRef.current = false
+      setFinanceBusy(false)
+    }
+  }
+
   return (
     <>
       <div className="page-bg" aria-hidden="true" />
@@ -1390,27 +1480,49 @@ export default function App() {
           >
             Collection &amp; Members
           </button>
+          <button
+            className={tokenTab === 'food' ? 'active' : ''}
+            onClick={openFoodPage}
+          >
+            Veg / Non-Veg
+          </button>
         </nav>
       ) : (
         <nav>
-          <button
-            className={mode === 'admin' ? 'active' : ''}
-            onClick={() => {
-              setMode('admin')
-              setError('')
-            }}
-          >
-            Admin
-          </button>
-          <button
-            className={mode === 'participant' ? 'active' : ''}
-            onClick={() => {
-              setMode('participant')
-              setError('')
-            }}
-          >
-            Participant preview
-          </button>
+          {isFoodRoute && (
+            <button
+              className="secondary"
+              onClick={() => {
+                history.replaceState(null, '', '/')
+                setMode('participant')
+                setError('')
+              }}
+            >
+              ← Live Tracker
+            </button>
+          )}
+          {!isFoodRoute && (
+            <>
+              <button
+                className={mode === 'admin' ? 'active' : ''}
+                onClick={() => {
+                  setMode('admin')
+                  setError('')
+                }}
+              >
+                Admin
+              </button>
+              <button
+                className={mode === 'participant' ? 'active' : ''}
+                onClick={() => {
+                  setMode('participant')
+                  setError('')
+                }}
+              >
+                Participant preview
+              </button>
+            </>
+          )}
           <button
             className={mode === 'expenses' ? 'active' : ''}
             onClick={() => {
@@ -1420,12 +1532,33 @@ export default function App() {
           >
             Collection &amp; Members
           </button>
+          <button
+            className={mode === 'food' ? 'active' : ''}
+            onClick={openFoodPage}
+          >
+            Veg / Non-Veg
+          </button>
         </nav>
       )}
       {error && <div className="error">{error}</div>}
       {token ? (
-        tokenTab === 'expenses' ? (
-          <CollectionExpensesPanel finance={finance} />
+        tokenTab === 'food' ? (
+          <FoodChoicePanel
+            finance={finance}
+            foodShareUrl={foodShareUrl}
+            copiedFood={copiedFood}
+            onCopyFoodUrl={copyFoodUrl}
+            onSubmitFood={publicUpdateMemberFood}
+            busy={financeBusy}
+          />
+        ) : tokenTab === 'expenses' ? (
+          <CollectionExpensesPanel
+            finance={finance}
+            foodShareUrl={foodShareUrl}
+            copiedFood={copiedFood}
+            onCopyFoodUrl={copyFoodUrl}
+            onOpenFoodPage={openFoodPage}
+          />
         ) : !viewerName ? (
           <ViewerNamePrompt
             viewerDraft={viewerDraft}
@@ -1463,8 +1596,23 @@ export default function App() {
             onSwitchToActive={() => setOverrideToken('active')}
           />
         )
+      ) : mode === 'food' ? (
+        <FoodChoicePanel
+          finance={finance}
+          foodShareUrl={foodShareUrl}
+          copiedFood={copiedFood}
+          onCopyFoodUrl={copyFoodUrl}
+          onSubmitFood={publicUpdateMemberFood}
+          busy={financeBusy}
+        />
       ) : mode === 'expenses' ? (
-        <CollectionExpensesPanel finance={finance} />
+        <CollectionExpensesPanel
+          finance={finance}
+          foodShareUrl={foodShareUrl}
+          copiedFood={copiedFood}
+          onCopyFoodUrl={copyFoodUrl}
+          onOpenFoodPage={openFoodPage}
+        />
       ) : mode === 'admin' ? (
         !adminUnlocked ? (
           <section className="panel">
@@ -1737,9 +1885,16 @@ export default function App() {
             onMemberNameChange={setMemberNameDraft}
             memberFeeDraft={memberFeeDraft}
             onMemberFeeChange={setMemberFeeDraft}
+            memberFoodDraft={memberFoodDraft}
+            onMemberFoodChange={setMemberFoodDraft}
             onAddMemberFee={addFinanceMember}
             onUpdateMemberFee={updateMemberFee}
+            onUpdateMemberFood={adminUpdateMemberFood}
             onDeleteMemberFee={deleteFinanceMember}
+            foodShareUrl={foodShareUrl}
+            copiedFood={copiedFood}
+            onCopyFoodUrl={copyFoodUrl}
+            onOpenFoodPage={openFoodPage}
             busy={financeBusy}
           />
         </section>
@@ -2433,9 +2588,16 @@ function AdminMembersFeeSection({
   onNameChange,
   feeDraft,
   onFeeChange,
+  foodDraft,
+  onFoodChange,
   onAddMember,
   onSaveFee,
+  onSaveFood,
   onDeleteMember,
+  foodShareUrl,
+  copiedFood,
+  onCopyFoodUrl,
+  onOpenFoodPage,
   busy,
 }) {
   const [memberSearch, setMemberSearch] = useState('')
@@ -2447,17 +2609,30 @@ function AdminMembersFeeSection({
     .filter(({ member }) => !query || String(member.name || '').toLowerCase().includes(query))
 
   const totalFees = members.reduce((sum, m) => sum + (Number(m.feeAmount) || 0), 0)
+  const vegCount = members.filter((m) => m.foodPreference === 'VEG').length
+  const nonVegCount = members.filter((m) => m.foodPreference === 'NON_VEG').length
 
   return (
     <div className="share">
       <b>
-        Admin Member &amp; Individual Fee Register ({members.length} members · {formatInr(totalFees)}{' '}
-        collected)
+        Admin Member, Fee &amp; Food Register ({members.length} members · {formatInr(totalFees)}{' '}
+        collected · 🥗 {vegCount} Veg · 🍗 {nonVegCount} Non-Veg)
       </b>
       <small>
-        Visible only in Admin. Add or delete members and update each member&apos;s fee individually
-        — Total Collection and graphs update automatically.
+        Share the food choice link so members can choose Veg / Non-Veg themselves, or update fees
+        and food choices directly below.
       </small>
+      {foodShareUrl && (
+        <div className="inline-form" style={{ marginTop: 6 }}>
+          <input readOnly value={foodShareUrl} aria-label="Food choice link" />
+          <button type="button" className="secondary" onClick={onCopyFoodUrl}>
+            {copiedFood ? 'Copied Food Link!' : 'Copy Food Link'}
+          </button>
+          <button type="button" className="primary-maroon" onClick={onOpenFoodPage}>
+            Open Food Choice Page
+          </button>
+        </div>
+      )}
       <form className="inline-form" onSubmit={onAddMember}>
         <input
           type="text"
@@ -2476,6 +2651,11 @@ function AdminMembersFeeSection({
           onChange={(e) => onFeeChange(e.target.value)}
           required
         />
+        <select value={foodDraft} onChange={(e) => onFoodChange(e.target.value)}>
+          <option value="UNSET">Food: Not chosen</option>
+          <option value="VEG">🥗 Veg</option>
+          <option value="NON_VEG">🍗 Non-Veg</option>
+        </select>
         <button type="submit" className="primary-maroon" disabled={busy}>
           {busy ? 'Saving…' : '+ Add Member & Fee'}
         </button>
@@ -2501,6 +2681,7 @@ function AdminMembersFeeSection({
             const draftVal =
               feeEdits[m.id] !== undefined ? feeEdits[m.id] : String(m.feeAmount ?? 0)
             const unchanged = Number(draftVal) === Number(m.feeAmount)
+            const pref = m.foodPreference || 'UNSET'
             return (
               <div className="att-row" key={m.id}>
                 <div className="att-info">
@@ -2510,6 +2691,25 @@ function AdminMembersFeeSection({
                   <small>Individual fee record (Admin only)</small>
                 </div>
                 <div className="att-actions">
+                  <span className={'food-badge ' + foodBadgeClass(pref)}>
+                    {formatFoodLabel(pref)}
+                  </span>
+                  <button
+                    type="button"
+                    className={'mini-btn food-choice-btn ' + (pref === 'VEG' ? 'veg-active' : 'secondary')}
+                    disabled={busy}
+                    onClick={() => onSaveFood?.(m.id, pref === 'VEG' ? 'UNSET' : 'VEG')}
+                  >
+                    Veg
+                  </button>
+                  <button
+                    type="button"
+                    className={'mini-btn food-choice-btn ' + (pref === 'NON_VEG' ? 'nonveg-active' : 'secondary')}
+                    disabled={busy}
+                    onClick={() => onSaveFood?.(m.id, pref === 'NON_VEG' ? 'UNSET' : 'NON_VEG')}
+                  >
+                    Non-Veg
+                  </button>
                   <span className={'att-badge ' + (m.feeAmount > 0 ? 'boarded' : 'waiting')}>
                     {formatInr(m.feeAmount)} {m.feeAmount > 0 ? 'Paid' : 'Pending'}
                   </span>
@@ -2581,9 +2781,16 @@ function FinanceTrackerPanel({
   onMemberNameChange,
   memberFeeDraft,
   onMemberFeeChange,
+  memberFoodDraft,
+  onMemberFoodChange,
   onAddMemberFee,
   onUpdateMemberFee,
+  onUpdateMemberFood,
   onDeleteMemberFee,
+  foodShareUrl,
+  copiedFood,
+  onCopyFoodUrl,
+  onOpenFoodPage,
   busy,
 }) {
   const budget = finance?.budget || DEFAULT_FINANCE_STATE.budget
@@ -2591,6 +2798,11 @@ function FinanceTrackerPanel({
   const expenses = finance?.expenses || []
   const members = finance?.members || []
   const publicMembers = finance?.memberNames || DEFAULT_FINANCE_STATE.memberNames
+  const foodSummary = finance?.foodSummary || {
+    vegCount: publicMembers.filter((m) => m.foodPreference === 'VEG').length,
+    nonVegCount: publicMembers.filter((m) => m.foodPreference === 'NON_VEG').length,
+    unsetCount: publicMembers.filter((m) => !m.foodPreference || m.foodPreference === 'UNSET').length,
+  }
   const collectionDateText = formatDateLabel(budget.updatedAt)
 
   return (
@@ -2747,13 +2959,48 @@ function FinanceTrackerPanel({
 
       {!isAdmin && (
         <div className="share" style={{ marginTop: 14, marginBottom: 0 }}>
-          <b>Total Picnic Members ({publicMembers.length})</b>
-          <small>Registered picnic participants (individual payments are private to Admin).</small>
+          <b>
+            Total Picnic Members ({publicMembers.length}) · 🥗 {foodSummary.vegCount} Veg · 🍗{' '}
+            {foodSummary.nonVegCount} Non-Veg
+          </b>
+          <small>
+            Share or open the food choice link below so each member can add their Veg / Non-Veg
+            choice (individual payments stay private to Admin).
+          </small>
+          {foodShareUrl && (
+            <div className="inline-form" style={{ marginTop: 6 }}>
+              <input readOnly value={foodShareUrl} aria-label="Food choice link" />
+              <button type="button" className="secondary" onClick={onCopyFoodUrl}>
+                {copiedFood ? 'Copied Link!' : 'Copy Food Link'}
+              </button>
+              <a
+                href="/food"
+                className="pill"
+                style={{
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  fontWeight: 700,
+                }}
+                onClick={(e) => {
+                  e.preventDefault()
+                  onOpenFoodPage?.()
+                }}
+              >
+                Choose Veg / Non-Veg ↗
+              </a>
+            </div>
+          )}
           <div className="members-name-grid">
             {publicMembers.map((m, idx) => (
               <div className="member-name-card" key={m.id}>
-                <span className="member-num">{idx + 1}</span>
-                <span>{m.name}</span>
+                <span className="member-name-left">
+                  <span className="member-num">{idx + 1}</span>
+                  <span>{m.name}</span>
+                </span>
+                <span className={'food-badge ' + foodBadgeClass(m.foodPreference)}>
+                  {formatFoodLabel(m.foodPreference)}
+                </span>
               </div>
             ))}
           </div>
@@ -2767,9 +3014,16 @@ function FinanceTrackerPanel({
           onNameChange={onMemberNameChange}
           feeDraft={memberFeeDraft}
           onFeeChange={onMemberFeeChange}
+          foodDraft={memberFoodDraft}
+          onFoodChange={onMemberFoodChange}
           onAddMember={onAddMemberFee}
           onSaveFee={onUpdateMemberFee}
+          onSaveFood={onUpdateMemberFood}
           onDeleteMember={onDeleteMemberFee}
+          foodShareUrl={foodShareUrl}
+          copiedFood={copiedFood}
+          onCopyFoodUrl={onCopyFoodUrl}
+          onOpenFoodPage={onOpenFoodPage}
           busy={busy}
         />
       )}
@@ -2777,12 +3031,160 @@ function FinanceTrackerPanel({
   )
 }
 
-function CollectionExpensesPanel({ finance }) {
+function CollectionExpensesPanel({
+  finance,
+  foodShareUrl,
+  copiedFood,
+  onCopyFoodUrl,
+  onOpenFoodPage,
+}) {
   return (
     <section className="panel">
       <h1>Collection, Members &amp; Expenses</h1>
       <p className="muted">1st Year Advocates&apos; Picnic 2026 · Jahania, Astarang</p>
-      <FinanceTrackerPanel finance={finance} isAdmin={false} />
+      <FinanceTrackerPanel
+        finance={finance}
+        isAdmin={false}
+        foodShareUrl={foodShareUrl}
+        copiedFood={copiedFood}
+        onCopyFoodUrl={onCopyFoodUrl}
+        onOpenFoodPage={onOpenFoodPage}
+      />
+    </section>
+  )
+}
+
+function FoodChoicePanel({
+  finance,
+  foodShareUrl,
+  copiedFood,
+  onCopyFoodUrl,
+  onSubmitFood,
+  busy,
+}) {
+  const publicMembers = finance?.memberNames || DEFAULT_FINANCE_STATE.memberNames
+  const foodSummary = finance?.foodSummary || {
+    vegCount: publicMembers.filter((m) => m.foodPreference === 'VEG').length,
+    nonVegCount: publicMembers.filter((m) => m.foodPreference === 'NON_VEG').length,
+    unsetCount: publicMembers.filter((m) => !m.foodPreference || m.foodPreference === 'UNSET').length,
+  }
+  const [selectedId, setSelectedId] = useState('')
+  const [selectedFood, setSelectedFood] = useState('VEG')
+  const [savedNotice, setSavedNotice] = useState('')
+
+  const numericMembers = publicMembers.filter((m) => typeof m.id === 'number')
+  const effectiveId = selectedId || (numericMembers[0] ? String(numericMembers[0].id) : '')
+
+  async function handleSaveChoice(e) {
+    e.preventDefault()
+    if (!effectiveId) return
+    const ok = await onSubmitFood?.(effectiveId, selectedFood)
+    if (ok) {
+      const target = numericMembers.find((m) => String(m.id) === effectiveId)
+      setSavedNotice(
+        `Saved ${formatFoodLabel(selectedFood)} for ${target?.name || 'member'}!`
+      )
+    }
+  }
+
+  return (
+    <section className="panel">
+      <h1>Picnic Food Choice (Veg / Non-Veg)</h1>
+      <p className="muted">
+        Select your name below and tap <b>Veg</b> or <b>Non-Veg</b> so we can arrange meals for
+        everyone.
+      </p>
+      <div className="telemetry">
+        <span className="pill">🥗 {foodSummary.vegCount} Veg</span>
+        <span className="pill">🍗 {foodSummary.nonVegCount} Non-Veg</span>
+        <span className="pill">⏳ {foodSummary.unsetCount} Pending</span>
+      </div>
+      <div className="share">
+        <b>Share this link with picnic members</b>
+        <div className="inline-form" style={{ marginTop: 6 }}>
+          <input readOnly value={foodShareUrl} aria-label="Shareable food choice URL" />
+          <button type="button" className="secondary" onClick={onCopyFoodUrl}>
+            {copiedFood ? 'Copied Food Link!' : 'Copy Food Link'}
+          </button>
+        </div>
+      </div>
+      <div className="share">
+        <b>Submit Your Choice</b>
+        <form className="inline-form" onSubmit={handleSaveChoice}>
+          <select
+            aria-label="Select your member name"
+            value={effectiveId}
+            onChange={(e) => {
+              setSelectedId(e.target.value)
+              setSavedNotice('')
+            }}
+            required
+          >
+            {numericMembers.map((m, idx) => (
+              <option value={String(m.id)} key={m.id}>
+                {idx + 1}. {m.name} ({formatFoodLabel(m.foodPreference)})
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Select Veg or Non-Veg"
+            value={selectedFood}
+            onChange={(e) => setSelectedFood(e.target.value)}
+          >
+            <option value="VEG">🥗 Veg</option>
+            <option value="NON_VEG">🍗 Non-Veg</option>
+          </select>
+          <button type="submit" className="primary-maroon" disabled={busy || !effectiveId}>
+            {busy ? 'Saving…' : 'Save My Choice'}
+          </button>
+        </form>
+        {savedNotice && <small style={{ color: '#146c37', fontWeight: 700 }}>{savedNotice}</small>}
+      </div>
+      <div className="share">
+        <b>Or tap Veg / Non-Veg directly next to your name ({numericMembers.length})</b>
+        <div className="attendance-list">
+          {numericMembers.map((m, idx) => {
+            const pref = m.foodPreference || 'UNSET'
+            return (
+              <div className="att-row" key={m.id}>
+                <div className="att-info">
+                  <b>
+                    {idx + 1}. {m.name}
+                  </b>
+                  <small>Current choice: {formatFoodLabel(pref)}</small>
+                </div>
+                <div className="att-actions">
+                  <span className={'food-badge ' + foodBadgeClass(pref)}>
+                    {formatFoodLabel(pref)}
+                  </span>
+                  <button
+                    type="button"
+                    className={'mini-btn food-choice-btn ' + (pref === 'VEG' ? 'veg-active' : 'secondary')}
+                    disabled={busy}
+                    onClick={async () => {
+                      const ok = await onSubmitFood?.(m.id, 'VEG')
+                      if (ok) setSavedNotice(`Saved 🥗 Veg for ${m.name}!`)
+                    }}
+                  >
+                    🥗 Veg
+                  </button>
+                  <button
+                    type="button"
+                    className={'mini-btn food-choice-btn ' + (pref === 'NON_VEG' ? 'nonveg-active' : 'secondary')}
+                    disabled={busy}
+                    onClick={async () => {
+                      const ok = await onSubmitFood?.(m.id, 'NON_VEG')
+                      if (ok) setSavedNotice(`Saved 🍗 Non-Veg for ${m.name}!`)
+                    }}
+                  >
+                    🍗 Non-Veg
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
     </section>
   )
 }

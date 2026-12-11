@@ -263,11 +263,19 @@ function toExpenseView(row) {
   };
 }
 
+function normalizeFoodPreference(raw) {
+  const val = String(raw || '').trim().toUpperCase();
+  if (val === 'VEG') return 'VEG';
+  if (val === 'NON_VEG' || val === 'NON-VEG' || val === 'NONVEG') return 'NON_VEG';
+  return 'UNSET';
+}
+
 function toMemberView(row) {
   return {
     id: Number(row.id),
     name: row.name,
     feeAmount: Number(row.fee_amount || 0),
+    foodPreference: normalizeFoodPreference(row.food_preference),
     updatedAt: row.updated_at,
     createdAt: row.created_at,
   };
@@ -337,7 +345,7 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   const [budgetRes, expensesRes, membersRes] = await Promise.all([
     pool.query('SELECT id, total_collection, target_budget, member_count, updated_at FROM picnic_budget WHERE id = 1'),
     pool.query('SELECT id, title, category, amount, status, spent_at FROM picnic_expenses ORDER BY spent_at DESC, id DESC'),
-    pool.query('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members ORDER BY id ASC'),
+    pool.query('SELECT id, name, fee_amount, food_preference, updated_at, created_at FROM picnic_members ORDER BY id ASC'),
   ]);
   const b = budgetRes.rows[0] || {
     total_collection: 19800,
@@ -359,6 +367,16 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
   const budgetUsedPct =
     denominator > 0 ? Math.round(((totalExpenses / denominator) * 100) * 10) / 10 : 0;
 
+  const memberNames = membersRes.rows.map((r) => ({
+    id: Number(r.id),
+    name: r.name,
+    foodPreference: normalizeFoodPreference(r.food_preference),
+    addedAt: r.created_at,
+  }));
+  const vegCount = memberNames.filter((m) => m.foodPreference === 'VEG').length;
+  const nonVegCount = memberNames.filter((m) => m.foodPreference === 'NON_VEG').length;
+  const unsetCount = memberNames.length - vegCount - nonVegCount;
+
   const state = {
     budget: {
       totalCollection,
@@ -367,11 +385,12 @@ async function fetchFinanceState(pool, { includeMembers = false } = {}) {
       updatedAt: b.updated_at,
     },
     expenses,
-    memberNames: membersRes.rows.map((r) => ({
-      id: Number(r.id),
-      name: r.name,
-      addedAt: r.created_at,
-    })),
+    memberNames,
+    foodSummary: {
+      vegCount,
+      nonVegCount,
+      unsetCount,
+    },
     totals: {
       totalCollection,
       targetBudget,
@@ -879,15 +898,16 @@ export function createHandler(deps = {}) {
         const name = String(body.name || '').trim().slice(0, 120);
         const rawFee = body.feeAmount == null || body.feeAmount === '' ? 0 : Number(body.feeAmount);
         const feeAmount = Math.round(rawFee);
+        const foodPreference = normalizeFoodPreference(body.foodPreference);
         const pickupPoint = String(body.pickupPoint || 'ULC Campus').trim().slice(0, 160) || 'ULC Campus';
         if (!name || !Number.isFinite(feeAmount) || feeAmount < 0) {
           throw new HttpError(400, 'Member name and non-negative fee amount are required');
         }
         const memberRes = await pool.query(
-          `INSERT INTO picnic_members (name, fee_amount, updated_at, created_at)
-           VALUES ($1, $2, NOW(), NOW())
+          `INSERT INTO picnic_members (name, fee_amount, food_preference, updated_at, created_at)
+           VALUES ($1, $2, $3, NOW(), NOW())
            RETURNING *`,
-          [name, feeAmount]
+          [name, feeAmount, foodPreference]
         );
         await syncBudgetTotalsFromMembers(pool);
 
@@ -915,6 +935,59 @@ export function createHandler(deps = {}) {
 
         const finance = await fetchFinanceState(pool, { includeMembers: true });
         return res.status(200).json({ member: toMemberView(memberRes.rows[0]), finance });
+      }
+
+      match = route.match(/^admin\/finance\/members\/([^/]+)\/food$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        await ensureFinanceInitialized(pool);
+        const memberId = parseTripId(match[1]);
+        const body = await readJsonBody(req);
+        const foodPreference = normalizeFoodPreference(body.foodPreference);
+        const updRes = await pool.query(
+          `UPDATE picnic_members
+           SET food_preference = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING *`,
+          [foodPreference, memberId]
+        );
+        if (updRes.rowCount === 0) {
+          throw new HttpError(404, 'Member not found');
+        }
+        const finance = await fetchFinanceState(pool, { includeMembers: true });
+        return res.status(200).json({ member: toMemberView(updRes.rows[0]), finance });
+      }
+
+      match = route.match(/^public\/members\/([^/]+)\/food$/);
+      if (req.method === 'POST' && match) {
+        await ensureFinanceInitialized(pool);
+        const memberId = parseTripId(match[1]);
+        const body = await readJsonBody(req);
+        const foodPreference = normalizeFoodPreference(body.foodPreference);
+        if (foodPreference === 'UNSET') {
+          throw new HttpError(400, 'Please choose Veg or Non-Veg');
+        }
+        const updRes = await pool.query(
+          `UPDATE picnic_members
+           SET food_preference = $1, updated_at = NOW()
+           WHERE id = $2
+           RETURNING id, name, food_preference, created_at`,
+          [foodPreference, memberId]
+        );
+        if (updRes.rowCount === 0) {
+          throw new HttpError(404, 'Member not found');
+        }
+        const row = updRes.rows[0];
+        const finance = await fetchFinanceState(pool, { includeMembers: false });
+        return res.status(200).json({
+          member: {
+            id: Number(row.id),
+            name: row.name,
+            foodPreference: normalizeFoodPreference(row.food_preference),
+            addedAt: row.created_at,
+          },
+          finance,
+        });
       }
 
       match = route.match(/^admin\/finance\/members\/([^/]+)\/fee$/);

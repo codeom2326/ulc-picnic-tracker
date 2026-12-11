@@ -914,6 +914,7 @@ button.active {
 .member-name-card {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   padding: 9px 12px;
   background: rgba(255, 255, 255, 0.94);
@@ -922,6 +923,54 @@ button.active {
   font-size: 13px;
   font-weight: 700;
   color: var(--navy);
+}
+
+.member-name-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.food-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.food-badge.veg {
+  background: #dcfce7;
+  color: #146c37;
+  border: 1px solid #86efac;
+}
+
+.food-badge.nonveg {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+
+.food-badge.unset {
+  background: #f3f4f6;
+  color: #6b7280;
+  border: 1px solid #d1d5db;
+}
+
+.food-choice-btn.veg-active {
+  background: #146c37;
+  color: #fff;
+  border: 1px solid #146c37;
+}
+
+.food-choice-btn.nonveg-active {
+  background: #991b1b;
+  color: #fff;
+  border: 1px solid #991b1b;
 }
 
 .member-num {

@@ -155,9 +155,14 @@ export async function ensureSchema(dbPool = getPool()) {
           id BIGSERIAL PRIMARY KEY,
           name VARCHAR(120) NOT NULL,
           fee_amount INTEGER NOT NULL DEFAULT 0,
+          food_preference VARCHAR(16) NOT NULL DEFAULT 'UNSET',
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+      `);
+      await dbPool.query(`
+        ALTER TABLE picnic_members
+        ADD COLUMN IF NOT EXISTS food_preference VARCHAR(16) NOT NULL DEFAULT 'UNSET';
       `);
       await dbPool.query(`
         CREATE TABLE IF NOT EXISTS picnic_expenses (

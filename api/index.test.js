@@ -257,24 +257,33 @@ function makeFakePool() {
         return { rows: members.slice(0, 1).map((m) => ({ id: m.id })), rowCount: members.length ? 1 : 0 };
       }
       if (normalized.startsWith('INSERT INTO picnic_members')) {
-        const [name, feeAmount] = params;
+        const [name, feeAmount, foodPref] = params;
         const nowIso = new Date().toISOString();
         const row = {
           id: memberSeq++,
           name,
           fee_amount: feeAmount,
+          food_preference: foodPref || 'UNSET',
           updated_at: nowIso,
           created_at: nowIso,
         };
         members.push(row);
         return { rows: [row], rowCount: 1 };
       }
-      if (normalized.startsWith('SELECT id, name, fee_amount, updated_at, created_at FROM picnic_members')) {
+      if (normalized.startsWith('SELECT id, name, fee_amount, food_preference, updated_at, created_at FROM picnic_members')) {
         return { rows: [...members], rowCount: members.length };
       }
       if (normalized.startsWith('SELECT COALESCE(SUM(fee_amount), 0) AS total_collection')) {
         const total = members.reduce((s, m) => s + m.fee_amount, 0);
         return { rows: [{ total_collection: total, member_count: members.length }], rowCount: 1 };
+      }
+      if (normalized.startsWith('UPDATE picnic_members SET food_preference =')) {
+        const [foodPreference, id] = params;
+        const m = members.find((x) => x.id === id);
+        if (!m) return { rows: [], rowCount: 0 };
+        m.food_preference = foodPreference;
+        m.updated_at = new Date().toISOString();
+        return { rows: [m], rowCount: 1 };
       }
       if (normalized.startsWith('UPDATE picnic_members SET fee_amount =')) {
         const [feeAmount, id] = params;
@@ -853,4 +862,42 @@ test('full trip lifecycle via Vercel API handler', async () => {
     headers: { 'x-admin-key': 'Krish@2008' },
   });
   assert.equal(delPubMsg.status, 200);
+
+  // 15. Veg / Non-Veg choices via public link endpoint & admin endpoint (no fees exposed publicly)
+  const invalidPublicFood = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/1/food',
+    body: { foodPreference: 'UNSET' },
+  });
+  assert.equal(invalidPublicFood.status, 400);
+
+  const pubVeg = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/1/food',
+    body: { foodPreference: 'VEG' },
+  });
+  assert.equal(pubVeg.status, 200);
+  assert.equal(pubVeg.data.member.foodPreference, 'VEG');
+  assert.equal(pubVeg.data.member.feeAmount, undefined);
+  assert.equal(pubVeg.data.finance.foodSummary.vegCount, 1);
+
+  const pubNonVeg = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=public/members/2/food',
+    body: { foodPreference: 'NON_VEG' },
+  });
+  assert.equal(pubNonVeg.status, 200);
+  assert.equal(pubNonVeg.data.member.foodPreference, 'NON_VEG');
+  assert.equal(pubNonVeg.data.finance.foodSummary.vegCount, 1);
+  assert.equal(pubNonVeg.data.finance.foodSummary.nonVegCount, 1);
+  assert.equal(pubNonVeg.data.finance.foodSummary.unsetCount, 20);
+
+  const adminResetFood = await invoke(handler, {
+    method: 'POST',
+    url: '/api/index.js?route=admin/finance/members/1/food',
+    headers: { 'x-admin-key': 'Krish@2008' },
+    body: { foodPreference: 'UNSET' },
+  });
+  assert.equal(adminResetFood.status, 200);
+  assert.equal(adminResetFood.data.finance.foodSummary.vegCount, 0);
 });
