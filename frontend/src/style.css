@@ -695,6 +695,42 @@ button.active {
   border-radius: 8px;
 }
 
+.board-btn {
+  background: #146c37;
+  color: #fff;
+  border: 1px solid #146c37;
+}
+
+.board-btn:hover:not(:disabled) {
+  background: #10552c;
+}
+
+.att-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.att-search {
+  flex: 1;
+  min-width: 170px;
+  padding: 9px 12px;
+  border: 1.5px solid #d9c8a5;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.att-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .coords-card {
   margin-top: 14px;
   padding: 12px 15px;

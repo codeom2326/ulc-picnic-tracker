@@ -236,8 +236,12 @@ export default function App() {
   const [msgSending, setMsgSending] = useState(false)
   const msgSendingRef = useRef(false)
   const [attNameDraft, setAttNameDraft] = useState('')
-  const [attStopDraft, setAttStopDraft] = useState('Pipili Flyover')
+  const [attStopDraft, setAttStopDraft] = useState('ULC Campus')
   const [attStatusDraft, setAttStatusDraft] = useState('WAITING')
+  const [attSending, setAttSending] = useState(false)
+  const attSendingRef = useRef(false)
+  const [attBusyId, setAttBusyId] = useState(null)
+  const skipLatestSyncRef = useRef(false)
   const [overrideToken, setOverrideToken] = useState(null)
   const [newerLiveAvailable, setNewerLiveAvailable] = useState(false)
 
@@ -405,6 +409,7 @@ export default function App() {
   async function createTrip() {
     setBusy(true)
     setError('')
+    skipLatestSyncRef.current = false
     try {
       const r = await fetch(`${API}/api/admin/trips`, {
         method: 'POST',
@@ -458,6 +463,7 @@ export default function App() {
 
   function resetTrip() {
     stopWatchers()
+    skipLatestSyncRef.current = true
     saveTripState(null)
     setPosition(null)
     setTrail([])
@@ -642,14 +648,18 @@ export default function App() {
     }
   }, [token, adminUnlocked, adminKey])
 
-  // Sync Admin control room with the backend's active LIVE trip (across devices/reloads)
+  // Sync Admin control room with the backend's active LIVE trip (or latest trip on unlock)
   useEffect(() => {
     if (token || mode !== 'admin' || !adminUnlocked || !adminKey || isSharing) return
     let active = true
     async function syncActiveAdminTrip() {
       if (document.visibilityState === 'hidden') return
       try {
-        const res = await fetch(`${API}/api/admin/trips/active`, {
+        const endpoint =
+          !trip && !skipLatestSyncRef.current
+            ? `${API}/api/admin/trips/latest`
+            : `${API}/api/admin/trips/active`
+        const res = await fetch(endpoint, {
           headers: { 'X-Admin-Key': adminKey },
           cache: 'no-store',
         })
@@ -954,7 +964,9 @@ export default function App() {
     e.preventDefault()
     const studentName = attNameDraft.trim()
     const pickupPoint = attStopDraft.trim()
-    if (!trip?.id || !studentName || !pickupPoint) return
+    if (!trip?.id || !studentName || !pickupPoint || attSendingRef.current) return
+    attSendingRef.current = true
+    setAttSending(true)
     try {
       const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance`, {
         method: 'POST',
@@ -963,16 +975,20 @@ export default function App() {
       })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const created = await r.json()
-      setAttendance((prev) => [...prev, created])
+      setAttendance((prev) => (prev.some((a) => a.id === created.id) ? prev : [...prev, created]))
       setAttNameDraft('')
       setError('')
     } catch (err) {
       setError(err.message)
+    } finally {
+      attSendingRef.current = false
+      setAttSending(false)
     }
   }
 
   async function toggleAttendance(attId) {
-    if (!trip?.id) return
+    if (!trip?.id || attBusyId === attId) return
+    setAttBusyId(attId)
     try {
       const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance/${attId}/toggle`, {
         method: 'POST',
@@ -981,13 +997,39 @@ export default function App() {
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       const updated = await r.json()
       setAttendance((prev) => prev.map((a) => (a.id === attId ? updated : a)))
+      setError('')
     } catch (err) {
       setError(err.message)
+    } finally {
+      setAttBusyId((prev) => (prev === attId ? null : prev))
+    }
+  }
+
+  async function markAllAttendance(nextStatus) {
+    if (!trip?.id || attSendingRef.current) return
+    attSendingRef.current = true
+    setAttSending(true)
+    try {
+      const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance/mark-all`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
+      const data = await r.json()
+      if (Array.isArray(data.attendance)) setAttendance(data.attendance)
+      setError('')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      attSendingRef.current = false
+      setAttSending(false)
     }
   }
 
   async function deleteAttendance(attId) {
-    if (!trip?.id) return
+    if (!trip?.id || attBusyId === attId) return
+    setAttBusyId(attId)
     try {
       const r = await fetch(`${API}/api/admin/trips/${trip.id}/attendance/${attId}/delete`, {
         method: 'POST',
@@ -995,8 +1037,11 @@ export default function App() {
       })
       if (!r.ok) throw new Error(readErrorMessage(r, await r.text()))
       setAttendance((prev) => prev.filter((a) => a.id !== attId))
+      setError('')
     } catch (err) {
       setError(err.message)
+    } finally {
+      setAttBusyId((prev) => (prev === attId ? null : prev))
     }
   }
 
@@ -1278,6 +1323,9 @@ export default function App() {
                 onAdd={addAttendance}
                 onToggle={toggleAttendance}
                 onDelete={deleteAttendance}
+                onMarkAll={markAllAttendance}
+                sending={attSending}
+                busyId={attBusyId}
               />
               {bgUrl && (
                 <div className="share">
@@ -1626,7 +1674,13 @@ function AttendanceBoard({
   onAdd,
   onToggle,
   onDelete,
+  onMarkAll,
+  sending,
+  busyId,
 }) {
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('ALL')
+
   const boardedCount = attendance.filter((a) => a.status === 'BOARDED').length
   const waitingCount = attendance.length - boardedCount
 
@@ -1638,12 +1692,28 @@ function AttendanceBoard({
     stopSummary.set(row.pickupPoint, entry)
   }
 
+  const query = searchQuery.trim().toLowerCase()
+  const filteredMembers = attendance
+    .map((member, idx) => ({ member, number: idx + 1 }))
+    .filter(({ member }) => {
+      if (statusFilter === 'BOARDED' && member.status !== 'BOARDED') return false
+      if (statusFilter === 'WAITING' && member.status === 'BOARDED') return false
+      if (!query) return true
+      return (
+        String(member.studentName || '').toLowerCase().includes(query) ||
+        String(member.pickupPoint || '').toLowerCase().includes(query)
+      )
+    })
+
   return (
     <div className="share">
       <b>
-        Member Display &amp; Boarding Board ({attendance.length} members · {boardedCount}{' '}
-        boarded · {waitingCount} to board)
+        {isAdmin ? 'Member Display & Attendance Control' : 'Member Display & Boarding Board'} (
+        {attendance.length} members · {boardedCount} boarded · {waitingCount} waiting)
       </b>
+      {isAdmin && (
+        <small>Add new members below or mark attendance (Boarded / Waiting).</small>
+      )}
       {stopSummary.size > 0 && (
         <div className="telemetry">
           {Array.from(stopSummary.entries()).map(([stop, counts]) => (
@@ -1660,7 +1730,7 @@ function AttendanceBoard({
           <input
             type="text"
             maxLength={120}
-            placeholder="Student / passenger name"
+            placeholder="New member name"
             value={nameDraft}
             onChange={(e) => onNameChange(e.target.value)}
             required
@@ -1669,7 +1739,7 @@ function AttendanceBoard({
             type="text"
             list="ulc-route-stops"
             maxLength={160}
-            placeholder="Boarding stop (e.g., Pipili Flyover)"
+            placeholder="Boarding stop (e.g., ULC Campus)"
             value={stopDraft}
             onChange={(e) => onStopChange(e.target.value)}
             required
@@ -1680,23 +1750,79 @@ function AttendanceBoard({
             ))}
           </datalist>
           <select value={statusDraft} onChange={(e) => onStatusChange(e.target.value)}>
-            <option value="WAITING">To board (Waiting)</option>
-            <option value="BOARDED">Boarded</option>
+            <option value="WAITING">Waiting (To board)</option>
+            <option value="BOARDED">Boarded (Present)</option>
           </select>
-          <button type="submit" className="primary-maroon">
-            Add
+          <button type="submit" className="primary-maroon" disabled={sending}>
+            {sending ? 'Adding…' : '+ Add Member'}
           </button>
         </form>
       )}
+      {attendance.length > 0 && (
+        <div className="att-toolbar">
+          <input
+            type="search"
+            className="att-search"
+            placeholder="Search member or stop…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <div className="att-filters">
+            <button
+              type="button"
+              className={'mini-btn ' + (statusFilter === 'ALL' ? 'active' : 'secondary')}
+              onClick={() => setStatusFilter('ALL')}
+            >
+              All ({attendance.length})
+            </button>
+            <button
+              type="button"
+              className={'mini-btn ' + (statusFilter === 'WAITING' ? 'active' : 'secondary')}
+              onClick={() => setStatusFilter('WAITING')}
+            >
+              Waiting ({waitingCount})
+            </button>
+            <button
+              type="button"
+              className={'mini-btn ' + (statusFilter === 'BOARDED' ? 'active' : 'secondary')}
+              onClick={() => setStatusFilter('BOARDED')}
+            >
+              Boarded ({boardedCount})
+            </button>
+            {isAdmin && waitingCount > 0 && (
+              <button
+                type="button"
+                className="board-btn mini-btn"
+                disabled={sending}
+                onClick={() => onMarkAll?.('BOARDED')}
+              >
+                Mark All Boarded
+              </button>
+            )}
+            {isAdmin && boardedCount > 0 && (
+              <button
+                type="button"
+                className="secondary mini-btn"
+                disabled={sending}
+                onClick={() => onMarkAll?.('WAITING')}
+              >
+                Mark All Waiting
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {attendance.length === 0 ? (
         <small>No boarding entries added yet.</small>
+      ) : filteredMembers.length === 0 ? (
+        <small>No members match the current search or filter.</small>
       ) : (
         <div className="attendance-list">
-          {attendance.map((a, idx) => (
+          {filteredMembers.map(({ member: a, number }) => (
             <div className="att-row" key={a.id}>
               <div className="att-info">
                 <b>
-                  {idx + 1}. {a.studentName}
+                  {number}. {a.studentName}
                 </b>
                 <small>
                   Stop: {a.pickupPoint}
@@ -1710,20 +1836,22 @@ function AttendanceBoard({
               </div>
               <div className="att-actions">
                 <span className={'att-badge ' + (a.status === 'BOARDED' ? 'boarded' : 'waiting')}>
-                  {a.status === 'BOARDED' ? '● Boarded' : `● To board · ${a.pickupPoint}`}
+                  {a.status === 'BOARDED' ? '● Boarded' : `● Waiting · ${a.pickupPoint}`}
                 </span>
                 {isAdmin && (
                   <>
                     <button
                       type="button"
-                      className="secondary mini-btn"
+                      className={(a.status === 'BOARDED' ? 'secondary' : 'board-btn') + ' mini-btn'}
+                      disabled={busyId === a.id || sending}
                       onClick={() => onToggle?.(a.id)}
                     >
-                      {a.status === 'BOARDED' ? 'Mark Waiting' : 'Mark Boarded'}
+                      {a.status === 'BOARDED' ? 'Mark Waiting' : '✓ Mark Boarded'}
                     </button>
                     <button
                       type="button"
                       className="link-btn"
+                      disabled={busyId === a.id || sending}
                       onClick={() => onDelete?.(a.id)}
                     >
                       Remove

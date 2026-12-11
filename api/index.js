@@ -371,6 +371,19 @@ export function createHandler(deps = {}) {
         return res.status(200).json(toTripView(result.rows[0], true));
       }
 
+      if (req.method === 'GET' && route === 'admin/trips/latest') {
+        checkAdmin(req);
+        const result = await pool.query(
+          `SELECT * FROM picnic_trips
+           ORDER BY (status = 'LIVE') DESC, id DESC
+           LIMIT 1`
+        );
+        if (result.rowCount === 0) {
+          throw new HttpError(404, 'No trips found');
+        }
+        return res.status(200).json(toTripView(result.rows[0], true));
+      }
+
       let match = route.match(/^admin\/trips\/([^/]+)\/start$/);
       if (req.method === 'POST' && match) {
         checkAdmin(req);
@@ -522,6 +535,33 @@ export function createHandler(deps = {}) {
           [id, studentName, pickupPoint, status]
         );
         return res.status(200).json(toAttendanceView(attRes.rows[0]));
+      }
+
+      match = route.match(/^admin\/trips\/([^/]+)\/attendance\/mark-all$/);
+      if (req.method === 'POST' && match) {
+        checkAdmin(req);
+        const id = parseTripId(match[1]);
+        const tripRes = await pool.query('SELECT id FROM picnic_trips WHERE id = $1', [id]);
+        if (tripRes.rowCount === 0) {
+          throw new HttpError(404, 'Trip not found');
+        }
+        const body = await readJsonBody(req);
+        const nextStatus = body.status === 'WAITING' ? 'WAITING' : 'BOARDED';
+        await pool.query(
+          `UPDATE trip_attendance
+           SET status = $2,
+               boarded_at = CASE WHEN $2 = 'BOARDED' THEN COALESCE(boarded_at, NOW()) ELSE NULL END
+           WHERE trip_id = $1`,
+          [id, nextStatus]
+        );
+        const attRes = await pool.query(
+          `SELECT id, trip_id, student_name, pickup_point, status, boarded_at, created_at
+           FROM trip_attendance
+           WHERE trip_id = $1
+           ORDER BY created_at ASC, id ASC`,
+          [id]
+        );
+        return res.status(200).json({ attendance: attRes.rows.map(toAttendanceView) });
       }
 
       match = route.match(/^admin\/trips\/([^/]+)\/attendance\/([^/]+)\/toggle$/);

@@ -139,6 +139,16 @@ function makeFakePool() {
         const rows = attendance.filter((a) => a.trip_id === params[0]);
         return { rows, rowCount: rows.length };
       }
+      if (normalized.startsWith('UPDATE trip_attendance SET status = $2')) {
+        const [tripId, nextStatus] = params;
+        for (const row of attendance) {
+          if (row.trip_id === tripId) {
+            row.status = nextStatus;
+            row.boarded_at = nextStatus === 'BOARDED' ? row.boarded_at || new Date().toISOString() : null;
+          }
+        }
+        return { rows: [], rowCount: 0 };
+      }
       if (normalized.startsWith('UPDATE trip_attendance SET status =')) {
         const row = attendance.find((a) => a.id === params[0] && a.trip_id === params[1]);
         if (!row) return { rows: [], rowCount: 0 };
@@ -173,6 +183,14 @@ function makeFakePool() {
         const liveTrips = trips.filter((t) => t.status === 'LIVE');
         const latest = liveTrips[liveTrips.length - 1];
         return { rows: latest ? [latest] : [], rowCount: latest ? 1 : 0 };
+      }
+      if (normalized.startsWith('SELECT * FROM picnic_trips ORDER BY (status =')) {
+        const sorted = [...trips].sort((a, b) => {
+          if (a.status === 'LIVE' && b.status !== 'LIVE') return -1;
+          if (b.status === 'LIVE' && a.status !== 'LIVE') return 1;
+          return b.id - a.id;
+        });
+        return { rows: sorted.slice(0, 1), rowCount: sorted.length ? 1 : 0 };
       }
       if (normalized === 'SELECT * FROM picnic_trips WHERE public_token = $1') {
         const trip = trips.find((t) => t.public_token === params[0]);
@@ -557,7 +575,17 @@ test('full trip lifecycle via Vercel API handler', async () => {
   assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Aarav'));
   assert.ok(liveExtras.data.attendance.some((a) => a.studentName === 'Kiran' && a.status === 'BOARDED'));
 
-  // 10. Stop trip
+  const markAllRes = await invoke(handler, {
+    method: 'POST',
+    url: `/api/index.js?route=admin/trips/${id}/attendance/mark-all`,
+    headers: { 'x-admin-key': 'test-secret' },
+    body: { status: 'BOARDED' },
+  });
+  assert.equal(markAllRes.status, 200);
+  assert.equal(markAllRes.data.attendance.length, 24);
+  assert.ok(markAllRes.data.attendance.every((a) => a.status === 'BOARDED'));
+
+  // 10. Stop trip & confirm latest trip endpoint still returns it for Admin attendance control
   const stopped = await invoke(handler, {
     method: 'POST',
     url: `/api/index.js?route=admin/trips/${id}/stop`,
@@ -565,6 +593,13 @@ test('full trip lifecycle via Vercel API handler', async () => {
   });
   assert.equal(stopped.status, 200);
   assert.equal(stopped.data.status, 'COMPLETED');
+
+  const latestAfterStop = await invoke(handler, {
+    url: '/api/index.js?route=admin/trips/latest',
+    headers: { 'x-admin-key': 'test-secret' },
+  });
+  assert.equal(latestAfterStop.status, 200);
+  assert.equal(latestAfterStop.data.id, sId);
 
   // 11. Admin auth endpoint & default password Krish@2008
   delete process.env.ADMIN_KEY;
